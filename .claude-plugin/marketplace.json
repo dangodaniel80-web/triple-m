@@ -1,0 +1,17 @@
+{
+  "$schema": "https://json.schemastore.org/claude-code-marketplace.json",
+  "name": "decide-skill",
+  "description": "The decide skill: research any question and get one clear, sourced recommendation, with what's uncertain said out loud.",
+  "owner": {
+    "name": "dangodaniel80-web",
+    "url": "https://github.com/dangodaniel80-web"
+  },
+  "plugins": [
+    {
+      "name": "decide",
+      "source": "./",
+      "description": "Research any question and get one clear, sourced recommendation, with what's uncertain said out loud.",
+      "category": "productivity"
+    }
+  ]
+}
