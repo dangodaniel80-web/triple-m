@@ -1,0 +1,24 @@
+name: check
+
+on:
+  push:
+  pull_request:
+
+# Read-only token: this workflow can't change the repo.
+permissions:
+  contents: read
+
+jobs:
+  check:
+    runs-on: ubuntu-latest
+    steps:
+      - name: Check out
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+
+      - name: Test the security checker
+        run: python3 -m unittest discover -s tools -v
+
+      - name: Run the security checker
+        run: python3 tools/check_skill.py .

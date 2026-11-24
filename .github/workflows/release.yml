@@ -1,0 +1,41 @@
+name: release
+
+on:
+  push:
+    tags:
+      - "v*"
+
+# Nothing by default; the release job asks for exactly what it needs.
+permissions: {}
+
+jobs:
+  release:
+    runs-on: ubuntu-latest
+    permissions:
+      contents: write
+    steps:
+      - name: Check out
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+
+      - name: Test the security checker
+        run: python3 -m unittest discover -s tools -v
+
+      - name: Run the security checker
+        run: python3 tools/check_skill.py .
+
+      - name: Build decide.zip and its checksum
+        run: |
+          cd skills && zip -r -X ../decide.zip decide && cd ..
+          sha256sum decide.zip > decide.zip.sha256
+          cat decide.zip.sha256
+
+      - name: Publish the release
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          gh release create "$GITHUB_REF_NAME" decide.zip decide.zip.sha256 \
+            --repo "$GITHUB_REPOSITORY" \
+            --title "$GITHUB_REF_NAME" \
+            --notes "Install steps: see the README. Verify the download: sha256sum -c decide.zip.sha256"
