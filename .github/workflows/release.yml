@@ -27,7 +27,7 @@ jobs:
 
       - name: Build decide.zip and its checksum
         run: |
-          cd skills && zip -r -X ../decide.zip decide && cd ..
+          cd skills && zip -r -X -y ../decide.zip decide && cd ..
           sha256sum decide.zip > decide.zip.sha256
           cat decide.zip.sha256
 
