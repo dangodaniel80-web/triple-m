@@ -83,12 +83,14 @@ Install only from this repo: `github.com/dangodaniel80-web/decide-skill`.
 |---|---|
 | **Claude Code** | In Claude Code, run `/plugin marketplace add dangodaniel80-web/decide-skill`, then `/plugin install decide@decide-skill`. |
 | **Claude apps** (web, desktop, mobile) | Download `decide.zip` from [Releases](https://github.com/dangodaniel80-web/decide-skill/releases). In Claude, open Settings → Capabilities → Skills and upload the zip. *Not tested by us; the menu names may differ.* |
-| **Codex** | `npx skills add dangodaniel80-web/decide-skill -a codex` (installs to `~/.agents/skills/decide`) |
-| **Antigravity** | `npx skills add dangodaniel80-web/decide-skill -a antigravity` (installs to `~/.gemini/config/skills/decide`) |
-| **Gemini CLI, Cursor and others** | `npx skills add dangodaniel80-web/decide-skill`, then pick your agents from the list. |
+| **Codex** | `npx skills add dangodaniel80-web/decide-skill -g -a codex` (installs to `~/.agents/skills/decide`) |
+| **Antigravity** | `npx skills add dangodaniel80-web/decide-skill -g -a antigravity` (installs to `~/.gemini/config/skills/decide`) |
+| **Gemini CLI, Cursor and others** | `npx skills add dangodaniel80-web/decide-skill -g`, then pick your agents from the list. |
 | **Any agent, by hand** | Copy the `skills/decide` folder into your agent's skills folder. |
 
-Add `-g` to an `npx skills add` command to install for your user instead of the current project.
+`-g` installs for your user, so the skill works in every folder. Without `-g`, it installs into the folder you're in, and only works there.
+
+Every method above installs the newest version on `main`. If you want a fixed version that won't change, download `decide.zip` from a numbered release and install it by hand.
 
 **What we tested (24 November 2026):**
 - The `npx skills` installer places the skill correctly for Claude Code, Codex, Gemini CLI, Cursor and Antigravity.
@@ -122,7 +124,7 @@ You can also type `/decide` followed by your question. In Claude Code with the p
 If a missing detail would change everything (your budget or country, for example), it asks at most 2 short questions first. Otherwise it answers straight away and tells you what extra detail could change the answer.
 
 What it won't do:
-- run commands
+- run commands (the one exception is in [SECURITY.md](SECURITY.md): reading its own two files on agents that have no other way to read them)
 - touch your files
 - log in, book, buy or send anything
 
