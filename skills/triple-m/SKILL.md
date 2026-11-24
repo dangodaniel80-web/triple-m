@@ -1,7 +1,7 @@
 ---
 name: triple-m
 description: Use when someone wants help choosing between options, comparing things (including reviews, quotes or offers they paste in), or wants one straight, sourced answer instead of doing their own research, on any topic (shopping, jobs, education, health, money, business, any industry, news, sports). Triggers include "which should I choose", "which one should I buy", "compare these", "is it worth it", "what's the best", "help me decide", "what's the truth about", or typing /triple-m. Not for questions about the person's own code, files or project.
-license: MIT
+license: MIT (full text in LICENSE.md)
 ---
 
 # Triple M

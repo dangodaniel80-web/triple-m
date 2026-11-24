@@ -44,6 +44,8 @@ class CheckSkillTests(unittest.TestCase):
             "name": "triple-m", "owner": {"name": "o"},
             "plugins": [{"name": "triple-m", "source": "./", "description": "d"}],
         })
+        (self.root / "LICENSE").write_text("MIT License\n\nCopyright (c) 2026 o\n", encoding="utf-8")
+        (self.skill_dir / "LICENSE.md").write_text("MIT License\n\nCopyright (c) 2026 o\n", encoding="utf-8")
 
     def write_json(self, rel, data):
         (self.root / rel).write_text(json.dumps(data), encoding="utf-8")
@@ -272,6 +274,20 @@ class CheckSkillTests(unittest.TestCase):
     def test_other_format_character_fails(self):
         self.write_skill(VALID_SKILL + "text" + chr(0x061C) + "\n")
         self.assertIn("invisible-chars", self.rules())
+
+    # --- license: the MIT text must travel with every copy of the skill ---
+
+    def test_missing_skill_license_fails(self):
+        (self.skill_dir / "LICENSE.md").unlink()
+        self.assertIn("license", self.rules())
+
+    def test_skill_license_differs_from_root_fails(self):
+        (self.skill_dir / "LICENSE.md").write_text("Some other license\n", encoding="utf-8")
+        self.assertIn("license", self.rules())
+
+    def test_missing_root_license_fails(self):
+        (self.root / "LICENSE").unlink()
+        self.assertIn("license", self.rules())
 
     # --- main ---
 

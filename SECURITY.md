@@ -2,7 +2,7 @@
 
 ## Summary
 
-Triple M (`triple-m`) is **instructions only**: two plain-text Markdown files. It has no code, no scripts, no dependencies and no server. It stores nothing and sends nothing by itself.
+Triple M (`triple-m`) is **instructions only**: two plain-text Markdown instruction files, plus its MIT license text. It has no code, no scripts, no dependencies and no server. It stores nothing and sends nothing by itself.
 
 When you use it, your AI agent reads these instructions and searches the web with its own tools. So the main risks aren't in this repo. They're in what an agent might be tricked into doing, and in what your questions reveal to the AI provider and search engine. This document explains what the skill does about each risk, and what it can't control.
 

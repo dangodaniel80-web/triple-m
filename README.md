@@ -101,7 +101,7 @@ Every method above installs the newest version on `main`. If you want a fixed ve
 
 ## Verify before you install
 
-The skill is two plain-text files: [`skills/triple-m/SKILL.md`](skills/triple-m/SKILL.md) and [`skills/triple-m/references/industries.md`](skills/triple-m/references/industries.md). Reading both takes about 5 minutes. A skill can steer what your agent does, so read it first.
+The skill is two plain-text instruction files, [`skills/triple-m/SKILL.md`](skills/triple-m/SKILL.md) and [`skills/triple-m/references/industries.md`](skills/triple-m/references/industries.md), plus its MIT license (`LICENSE.md`). Reading the two instruction files takes about 5 minutes. A skill can steer what your agent does, so read it first.
 
 If you downloaded `triple-m.zip`, check that it matches the release:
 
@@ -144,4 +144,4 @@ See [SECURITY.md](SECURITY.md): what the skill can and can't do, the threats it 
 
 ## License
 
-[MIT](LICENSE)
+Triple M is free and open source under the [MIT License](LICENSE). You can use, copy, change and share it, including commercially, as long as you keep the copyright and license notice. The same license text ships inside the skill folder (`skills/triple-m/LICENSE.md`), so every installed copy carries it.

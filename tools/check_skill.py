@@ -19,6 +19,7 @@ Fails (exit 1) when:
   no-urls          a file under skills/ contains a web address (http(s)://, //host, www., or a bare
                    domain with a common ending such as .com)
   skill-size       SKILL.md is longer than 500 lines
+  license          LICENSE is missing, or skills/triple-m/LICENSE.md is missing or differs from it
 
 Standard library only. This file is never part of the installed skill.
 """
@@ -347,10 +348,29 @@ def check_skill_size(root: Path) -> list[Problem]:
     return []
 
 
+def check_license(root: Path) -> list[Problem]:
+    """The MIT text must be at the repo root (for GitHub) and inside the skill folder,
+    because installers copy only the skill folder and MIT requires the notice in every copy."""
+    root_license = root / "LICENSE"
+    skill_rel = "%s/%s/LICENSE.md" % (SKILLS_ROOT, SKILL_NAME)
+    skill_license = root / skill_rel
+    root_text = _read_text(root_license) if root_license.is_file() else None
+    skill_text = _read_text(skill_license) if skill_license.is_file() else None
+    problems = []
+    if root_text is None:
+        problems.append(Problem("license", "LICENSE", 0, "LICENSE is missing"))
+    if skill_text is None:
+        problems.append(Problem("license", skill_rel, 0, "the skill folder must carry the license text"))
+    if root_text is not None and skill_text is not None and root_text != skill_text:
+        problems.append(Problem("license", skill_rel, 0, "must be identical to LICENSE"))
+    return problems
+
+
 def check_repo(root: Path) -> list[Problem]:
     root = Path(root)
     problems: list[Problem] = []
     for check in (
+        check_license,
         check_repo_layout,
         check_plugin_manifest,
         check_skill_files,
