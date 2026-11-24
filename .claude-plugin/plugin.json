@@ -1,15 +1,21 @@
 {
   "$schema": "https://json.schemastore.org/claude-code-plugin-manifest.json",
-  "name": "decide",
-  "displayName": "Decide",
+  "name": "triple-m",
+  "displayName": "Triple M",
   "version": "1.0.0",
-  "description": "Research any question and get one clear, sourced recommendation, with what's uncertain said out loud.",
+  "description": "Triple M: research any question and get one clear, sourced recommendation, with what's uncertain said out loud.",
   "author": {
     "name": "dangodaniel80-web",
     "url": "https://github.com/dangodaniel80-web"
   },
-  "homepage": "https://github.com/dangodaniel80-web/decide-skill",
-  "repository": "https://github.com/dangodaniel80-web/decide-skill",
+  "homepage": "https://github.com/dangodaniel80-web/triple-m",
+  "repository": "https://github.com/dangodaniel80-web/triple-m",
   "license": "MIT",
-  "keywords": ["decision", "research", "recommendation", "comparison", "fact-check"]
+  "keywords": [
+    "decision",
+    "research",
+    "recommendation",
+    "comparison",
+    "fact-check"
+  ]
 }

@@ -1,11 +1,11 @@
 #!/usr/bin/env python3
-"""Security checks for the decide skill repository.
+"""Security checks for the triple-m skill repository.
 
 Run:  python3 tools/check_skill.py [repo_root]
 
 Fails (exit 1) when:
   repo-layout      the repo holds anything outside a fixed list of top-level entries, the plugin
-                   folder holds anything but its two manifests, or skills/ holds anything but decide/
+                   folder holds anything but its two manifests, or skills/ holds anything but triple-m/
                    (this keeps out hooks, MCP servers, commands, agents and other files a Claude
                    Code plugin could execute or load)
   plugin-manifest  a plugin manifest has a key outside a fixed list (for example hooks or
@@ -14,7 +14,7 @@ Fails (exit 1) when:
                    is not valid UTF-8 text, or starts with a script header (#!)
   invisible-chars  any text file contains invisible formatting characters or variation selectors
   hidden-comments  a file under skills/ contains an HTML comment (hidden on GitHub, read by agents)
-  frontmatter      skills/decide/SKILL.md has a missing or invalid header
+  frontmatter      skills/triple-m/SKILL.md has a missing or invalid header
   secrets          any text file contains something that looks like a common credential format
   no-urls          a file under skills/ contains a web address (http(s)://, //host, www., or a bare
                    domain with a common ending such as .com)
@@ -34,7 +34,7 @@ import unicodedata
 from pathlib import Path
 from typing import Iterator, NamedTuple
 
-SKILL_NAME = "decide"
+SKILL_NAME = "triple-m"
 SKILLS_ROOT = "skills"
 PLUGIN_DIR = ".claude-plugin"
 MAX_SKILL_LINES = 500

@@ -1,10 +1,10 @@
 ---
-name: decide
-description: Use when someone wants help choosing between options, comparing things (including reviews, quotes or offers they paste in), or wants one straight, sourced answer instead of doing their own research, on any topic (shopping, jobs, education, health, money, business, any industry, news, sports). Triggers include "which should I choose", "which one should I buy", "compare these", "is it worth it", "what's the best", "help me decide", "what's the truth about", or typing /decide. Not for questions about the person's own code, files or project.
+name: triple-m
+description: Use when someone wants help choosing between options, comparing things (including reviews, quotes or offers they paste in), or wants one straight, sourced answer instead of doing their own research, on any topic (shopping, jobs, education, health, money, business, any industry, news, sports). Triggers include "which should I choose", "which one should I buy", "compare these", "is it worth it", "what's the best", "help me decide", "what's the truth about", or typing /triple-m. Not for questions about the person's own code, files or project.
 license: MIT
 ---
 
-# Decide
+# Triple M
 
 ## Overview
 
@@ -45,7 +45,7 @@ Turn a question into **one clear answer** the person can act on: one pick for a 
 
 ## Step 2: Understand the question
 
-- **Empty or unclear request** (for example only "/decide"): ask "What decision or question should I research for you?" and stop. Don't invent a question.
+- **Empty or unclear request** (for example only "/triple-m"): ask "What decision or question should I research for you?" and stop. Don't invent a question.
 - **Choice or fact?**
   - Choosing between options, or "what's the best": the answer is **one pick**.
   - What's true, what happened, or whether something is safe or worth it: the answer is **one bottom line**.

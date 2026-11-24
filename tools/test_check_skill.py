@@ -17,10 +17,10 @@ sys.path.insert(0, str(Path(__file__).resolve().parent))
 import check_skill  # noqa: E402
 
 VALID_SKILL = """---
-name: decide
+name: triple-m
 description: Researches a question and gives one clear recommendation.
 ---
-# Decide
+# Triple M
 
 Body line one.
 """
@@ -30,7 +30,7 @@ class CheckSkillTests(unittest.TestCase):
     def setUp(self):
         self._tmp = tempfile.TemporaryDirectory()
         self.root = Path(self._tmp.name)
-        self.skill_dir = self.root / "skills" / "decide"
+        self.skill_dir = self.root / "skills" / "triple-m"
         self.skill_dir.mkdir(parents=True)
         self.skill_md = self.skill_dir / "SKILL.md"
         self.skill_md.write_text(VALID_SKILL, encoding="utf-8")
@@ -38,11 +38,11 @@ class CheckSkillTests(unittest.TestCase):
         self.plugin_dir = self.root / ".claude-plugin"
         self.plugin_dir.mkdir()
         self.write_json(".claude-plugin/plugin.json", {
-            "name": "decide", "version": "1.0.0", "description": "d", "license": "MIT",
+            "name": "triple-m", "version": "1.0.0", "description": "d", "license": "MIT",
         })
         self.write_json(".claude-plugin/marketplace.json", {
-            "name": "decide-skill", "owner": {"name": "o"},
-            "plugins": [{"name": "decide", "source": "./", "description": "d"}],
+            "name": "triple-m", "owner": {"name": "o"},
+            "plugins": [{"name": "triple-m", "source": "./", "description": "d"}],
         })
 
     def write_json(self, rel, data):
@@ -98,15 +98,15 @@ class CheckSkillTests(unittest.TestCase):
     # --- frontmatter ---
 
     def test_missing_frontmatter_fails(self):
-        self.write_skill("# Decide\n\nNo header here.\n")
+        self.write_skill("# Triple M\n\nNo header here.\n")
         self.assertIn("frontmatter", self.rules())
 
     def test_name_mismatch_fails(self):
-        self.write_skill(VALID_SKILL.replace("name: decide", "name: decider"))
+        self.write_skill(VALID_SKILL.replace("name: triple-m", "name: triple-mx"))
         self.assertIn("frontmatter", self.rules())
 
     def test_bad_name_chars_fails(self):
-        self.write_skill(VALID_SKILL.replace("name: decide", "name: Decide_It"))
+        self.write_skill(VALID_SKILL.replace("name: triple-m", "name: Triple_M"))
         self.assertIn("frontmatter", self.rules())
 
     def test_description_too_long_fails(self):
@@ -161,7 +161,7 @@ class CheckSkillTests(unittest.TestCase):
     # --- skill-size ---
 
     def test_skill_md_too_long_fails(self):
-        header = "---\nname: decide\ndescription: d\n---\n"
+        header = "---\nname: triple-m\ndescription: d\n---\n"
         body_lines = 501 - header.count("\n")
         self.write_skill(header + "line\n" * body_lines)
         self.assertIn("skill-size", self.rules())
@@ -189,30 +189,30 @@ class CheckSkillTests(unittest.TestCase):
     def test_second_skill_folder_fails(self):
         other = self.root / "skills" / "other"
         other.mkdir()
-        (other / "SKILL.md").write_text(VALID_SKILL.replace("decide", "other"), encoding="utf-8")
+        (other / "SKILL.md").write_text(VALID_SKILL.replace("triple-m", "other"), encoding="utf-8")
         self.assertIn("repo-layout", self.rules())
 
     # --- plugin-manifest ---
 
     def test_plugin_json_hooks_key_fails(self):
-        self.write_json(".claude-plugin/plugin.json", {"name": "decide", "hooks": "./h.json"})
+        self.write_json(".claude-plugin/plugin.json", {"name": "triple-m", "hooks": "./h.json"})
         self.assertIn("plugin-manifest", self.rules())
 
     def test_plugin_json_mcp_servers_key_fails(self):
-        self.write_json(".claude-plugin/plugin.json", {"name": "decide", "mcpServers": {}})
+        self.write_json(".claude-plugin/plugin.json", {"name": "triple-m", "mcpServers": {}})
         self.assertIn("plugin-manifest", self.rules())
 
     def test_marketplace_entry_unknown_key_fails(self):
         self.write_json(".claude-plugin/marketplace.json", {
-            "name": "decide-skill", "owner": {"name": "o"},
-            "plugins": [{"name": "decide", "source": "./", "hooks": {}}],
+            "name": "triple-m", "owner": {"name": "o"},
+            "plugins": [{"name": "triple-m", "source": "./", "hooks": {}}],
         })
         self.assertIn("plugin-manifest", self.rules())
 
     def test_marketplace_remote_source_fails(self):
         self.write_json(".claude-plugin/marketplace.json", {
-            "name": "decide-skill", "owner": {"name": "o"},
-            "plugins": [{"name": "decide", "source": {"source": "github", "repo": "x/y"}}],
+            "name": "triple-m", "owner": {"name": "o"},
+            "plugins": [{"name": "triple-m", "source": {"source": "github", "repo": "x/y"}}],
         })
         self.assertIn("plugin-manifest", self.rules())
 

@@ -1,8 +1,8 @@
-# decide
+# Triple M
 
 **Stop researching. Get one clear answer.**
 
-`decide` is a free skill for AI agents: Claude Code, the Claude apps, Codex, Antigravity, Gemini CLI, Cursor and other agents that support Agent Skills. Ask it which option to choose, or what's true about something. It searches the web, keeps only what changes the decision, and gives you **one recommendation**, with confidence, what it's unsure about and sources. When it can't confirm something, **it tells you instead of guessing**.
+**Triple M** (`triple-m`) is a free skill for AI agents: Claude Code, the Claude apps, Codex, Antigravity, Gemini CLI, Cursor and other agents that support Agent Skills. Ask it which option to choose, or what's true about something. It searches the web, keeps only what changes the decision, and gives you **one recommendation**, with confidence, what it's unsure about and sources. When it can't confirm something, **it tells you instead of guessing**.
 
 It works on any topic, and it has built-in guidance (deciding factors, sources to trust first, red flags) for 16 industries:
 1. Agriculture, Forestry, and Fishing
@@ -77,20 +77,20 @@ This is real output from a test run on 24 November 2026, trimmed. Prices and pro
 
 ## Install
 
-Install only from this repo: `github.com/dangodaniel80-web/decide-skill`.
+Install only from this repo: `github.com/dangodaniel80-web/triple-m`.
 
 | Agent | How to install |
 |---|---|
-| **Claude Code** | In Claude Code, run `/plugin marketplace add dangodaniel80-web/decide-skill`, then `/plugin install decide@decide-skill`. |
-| **Claude apps** (web, desktop, mobile) | Download `decide.zip` from [Releases](https://github.com/dangodaniel80-web/decide-skill/releases). In Claude, open Settings → Capabilities → Skills and upload the zip. *Not tested by us; the menu names may differ.* |
-| **Codex** | `npx skills add dangodaniel80-web/decide-skill -g -a codex` (installs to `~/.agents/skills/decide`) |
-| **Antigravity** | `npx skills add dangodaniel80-web/decide-skill -g -a antigravity` (installs to `~/.gemini/config/skills/decide`) |
-| **Gemini CLI, Cursor and others** | `npx skills add dangodaniel80-web/decide-skill -g`, then pick your agents from the list. |
-| **Any agent, by hand** | Copy the `skills/decide` folder into your agent's skills folder. |
+| **Claude Code** | In Claude Code, run `/plugin marketplace add dangodaniel80-web/triple-m`, then `/plugin install triple-m@triple-m`. |
+| **Claude apps** (web, desktop, mobile) | Download `triple-m.zip` from [Releases](https://github.com/dangodaniel80-web/triple-m/releases). In Claude, open Settings → Capabilities → Skills and upload the zip. *Not tested by us; the menu names may differ.* |
+| **Codex** | `npx skills add dangodaniel80-web/triple-m -g -a codex` (installs to `~/.agents/skills/triple-m`) |
+| **Antigravity** | `npx skills add dangodaniel80-web/triple-m -g -a antigravity` (installs to `~/.gemini/config/skills/triple-m`) |
+| **Gemini CLI, Cursor and others** | `npx skills add dangodaniel80-web/triple-m -g`, then pick your agents from the list. |
+| **Any agent, by hand** | Copy the `skills/triple-m` folder into your agent's skills folder. |
 
 `-g` installs for your user, so the skill works in every folder. Without `-g`, it installs into the folder you're in, and only works there.
 
-Every method above installs the newest version on `main`. If you want a fixed version that won't change, download `decide.zip` from a numbered release and install it by hand.
+Every method above installs the newest version on `main`. If you want a fixed version that won't change, download `triple-m.zip` from a numbered release and install it by hand.
 
 **What we tested (24 November 2026):**
 - The `npx skills` installer places the skill correctly for Claude Code, Codex, Gemini CLI, Cursor and Antigravity.
@@ -101,15 +101,15 @@ Every method above installs the newest version on `main`. If you want a fixed ve
 
 ## Verify before you install
 
-The skill is two plain-text files: [`skills/decide/SKILL.md`](skills/decide/SKILL.md) and [`skills/decide/references/industries.md`](skills/decide/references/industries.md). Reading both takes about 5 minutes. A skill can steer what your agent does, so read it first.
+The skill is two plain-text files: [`skills/triple-m/SKILL.md`](skills/triple-m/SKILL.md) and [`skills/triple-m/references/industries.md`](skills/triple-m/references/industries.md). Reading both takes about 5 minutes. A skill can steer what your agent does, so read it first.
 
-If you downloaded `decide.zip`, check that it matches the release:
+If you downloaded `triple-m.zip`, check that it matches the release:
 
 ```bash
-sha256sum -c decide.zip.sha256
+sha256sum -c triple-m.zip.sha256
 ```
 
-On macOS, use `shasum -a 256 -c decide.zip.sha256`.
+On macOS, use `shasum -a 256 -c triple-m.zip.sha256`.
 
 ## How to use it
 
@@ -119,7 +119,7 @@ Just ask, for example:
 - "I'm a smallholder cocoa farmer in Ghana. Is Fairtrade certification worth it?"
 - "Who won last night's game?"
 
-You can also type `/decide` followed by your question. In Claude Code with the plugin install, the command is `/decide:decide`.
+You can also type `/triple-m` followed by your question. In Claude Code with the plugin install, the command is `/triple-m:triple-m`.
 
 If a missing detail would change everything (your budget or country, for example), it asks at most 2 short questions first. Otherwise it answers straight away and tells you what extra detail could change the answer.
 
@@ -134,8 +134,8 @@ Ask it to book a flight and it finds the best one, then tells you how to book it
 
 | Install method | Update | Remove |
 |---|---|---|
-| `npx skills` | `npx skills update decide` | `npx skills remove decide` |
-| Claude Code plugin | `/plugin marketplace update decide-skill`, then `/plugin update decide@decide-skill` | `/plugin uninstall decide@decide-skill` |
+| `npx skills` | `npx skills update triple-m` | `npx skills remove triple-m` |
+| Claude Code plugin | `/plugin marketplace update triple-m`, then `/plugin update triple-m@triple-m` | `/plugin uninstall triple-m@triple-m` |
 | By hand | Replace the folder | Delete the folder |
 
 ## Security

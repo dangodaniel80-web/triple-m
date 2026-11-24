@@ -25,17 +25,17 @@ jobs:
       - name: Run the security checker
         run: python3 tools/check_skill.py .
 
-      - name: Build decide.zip and its checksum
+      - name: Build triple-m.zip and its checksum
         run: |
-          cd skills && zip -r -X -y ../decide.zip decide && cd ..
-          sha256sum decide.zip > decide.zip.sha256
-          cat decide.zip.sha256
+          cd skills && zip -r -X -y ../triple-m.zip triple-m && cd ..
+          sha256sum triple-m.zip > triple-m.zip.sha256
+          cat triple-m.zip.sha256
 
       - name: Publish the release
         env:
           GH_TOKEN: ${{ github.token }}
         run: |
-          gh release create "$GITHUB_REF_NAME" decide.zip decide.zip.sha256 \
+          gh release create "$GITHUB_REF_NAME" triple-m.zip triple-m.zip.sha256 \
             --repo "$GITHUB_REPOSITORY" \
             --title "$GITHUB_REF_NAME" \
-            --notes "Install steps: see the README. Verify the download: sha256sum -c decide.zip.sha256"
+            --notes "Install steps: see the README. Verify the download: sha256sum -c triple-m.zip.sha256"
