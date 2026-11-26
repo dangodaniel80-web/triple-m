@@ -82,7 +82,7 @@ Install only from this repo: `github.com/dangodaniel80-web/triple-m`.
 | Agent | How to install |
 |---|---|
 | **Claude Code** | In Claude Code, run `/plugin marketplace add dangodaniel80-web/triple-m`, then `/plugin install triple-m@triple-m`. |
-| **Claude apps** (web, desktop, mobile) | Download `triple-m.zip` from [Releases](https://github.com/dangodaniel80-web/triple-m/releases). In Claude, open Settings → Capabilities → Skills and upload the zip. *Not tested by us; the menu names may differ.* |
+| **Claude apps** (web, desktop, mobile) | Download `triple-m.zip` from [Releases](https://github.com/dangodaniel80-web/triple-m/releases). In Claude, open **Customize → Skills**, click **+**, then **Create skill → Upload a skill**, and choose the zip. Custom skills need a paid plan (Pro, Max, Team or Enterprise) with code execution turned on. *Not tested by us; Claude's menus can change.* |
 | **Codex** | `npx skills add dangodaniel80-web/triple-m -g -a codex` (installs to `~/.agents/skills/triple-m`) |
 | **Antigravity** | `npx skills add dangodaniel80-web/triple-m -g -a antigravity` (installs to `~/.gemini/config/skills/triple-m`) |
 | **Gemini CLI, Cursor and others** | `npx skills add dangodaniel80-web/triple-m -g`, then pick your agents from the list. |
