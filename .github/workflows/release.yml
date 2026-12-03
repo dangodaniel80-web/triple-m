@@ -1,0 +1,90 @@
+name: release
+
+# Builds triple-m for Windows, macOS and Linux and attaches the downloads to a GitHub release.
+# It runs when a version tag such as v0.1.0 is pushed. Nothing else triggers it.
+on:
+  push:
+    tags: ['v*']
+
+permissions:
+  contents: read
+
+jobs:
+  create:
+    runs-on: ubuntu-latest
+    permissions:
+      contents: write
+    steps:
+      - name: Create the release
+        env:
+          GH_TOKEN: ${{ github.token }}
+          TAG: ${{ github.ref_name }}
+        run: |
+          gh release create "$TAG" --repo "$GITHUB_REPOSITORY" --title "triple-m $TAG" \
+            --notes "Download the file for your system, unpack it, and run the installer inside. No Rust or other tools needed. See the README for the two-minute setup."
+
+  build:
+    needs: create
+    permissions:
+      contents: write
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - os: ubuntu-latest
+            name: linux-x64
+            ext: tar.gz
+          - os: macos-latest
+            name: macos-arm64
+            ext: tar.gz
+          - os: windows-latest
+            name: windows-x64
+            ext: zip
+    runs-on: ${{ matrix.os }}
+    steps:
+      - name: Check out
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+
+      - name: Build
+        run: cargo build --release -p triple-m-cli
+
+      - name: Smoke test the release program
+        shell: bash
+        run: |
+          BIN=target/release/triple-m
+          if [ -f target/release/triple-m.exe ]; then BIN=target/release/triple-m.exe; fi
+          PY=$(command -v python3 || command -v python)
+          "$PY" tools/smoke.py "$BIN"
+
+      - name: Package
+        shell: bash
+        run: |
+          mkdir -p stage/triple-m
+          if [ -f target/release/triple-m.exe ]; then
+            cp target/release/triple-m.exe stage/triple-m/
+            cp install/install.ps1 install/install.cmd stage/triple-m/
+          else
+            cp target/release/triple-m stage/triple-m/
+            cp install/install.sh stage/triple-m/
+            chmod +x stage/triple-m/install.sh stage/triple-m/triple-m
+          fi
+          cp README.md LICENSE stage/triple-m/ 2>/dev/null || cp README.md stage/triple-m/
+          FILE="triple-m-${{ matrix.name }}.${{ matrix.ext }}"
+          cd stage
+          if [ "${{ matrix.ext }}" = "zip" ]; then
+            powershell -NoProfile -Command "Compress-Archive -Path triple-m -DestinationPath ../$FILE"
+          else
+            tar czf "../$FILE" triple-m
+          fi
+          cd ..
+          if command -v sha256sum >/dev/null 2>&1; then sha256sum "$FILE" > "$FILE.sha256"; else shasum -a 256 "$FILE" > "$FILE.sha256"; fi
+          echo "FILE=$FILE" >> "$GITHUB_ENV"
+
+      - name: Attach to the release
+        shell: bash
+        env:
+          GH_TOKEN: ${{ github.token }}
+          TAG: ${{ github.ref_name }}
+        run: gh release upload "$TAG" "$FILE" "$FILE.sha256" --repo "$GITHUB_REPOSITORY" --clobber
