@@ -4,7 +4,7 @@ Triple M (`triple-m`) is an AI agent that finds the everyday problems developers
 
 ## Status
 
-Early build (milestone 2). The command-line program lists the problem backlog. No capability solves a problem yet.
+Early build. The command-line program can list the problem backlog, take snapshots and restore them, and check dependencies against public registries. Each everyday problem is still to be solved.
 
 ## Build and run
 
@@ -17,6 +17,29 @@ cargo test --workspace
 ```
 
 On Windows, use the same commands in PowerShell or Command Prompt.
+
+## Check dependencies
+
+`check-deps` reads a dependency file and checks each name against its public registry: crates.io (`Cargo.toml`), npm (`package.json`) or PyPI (`requirements.txt`). It reports names that do not exist, and names first published within 30 days.
+
+```bash
+cargo run -p triple-m-cli -- check-deps Cargo.toml
+```
+
+- Exit code 1 if any name is missing, invalid, or could not be checked. A recent name is a warning only.
+- Only package names are sent, and only to those three registries. Requests go one at a time, one per second.
+- Behind a proxy that inspects HTTPS, set `SSL_CERT_FILE` to a PEM bundle that includes the proxy's certificate. That file then replaces the built-in public roots.
+
+## Snapshots
+
+`snapshot` saves a copy of the working tree in `.triple-m/snapshots/`. `restore <id>` shows what it would overwrite. Add `--yes` to make the changes. Restore never deletes files, and `.env`, `.git` and `target/` are never copied.
+
+```bash
+cargo run -p triple-m-cli -- snapshot
+cargo run -p triple-m-cli -- snapshots
+cargo run -p triple-m-cli -- restore <id>        # dry run
+cargo run -p triple-m-cli -- restore <id> --yes  # make the changes
+```
 
 ## Problems
 
