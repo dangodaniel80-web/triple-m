@@ -25,6 +25,7 @@ What is not: this is not a sandbox. An approved command runs with your own permi
 ## Local-only mode
 
 `--local-only` / `TRIPLE_M_LOCAL_ONLY=1` refuses every model, registry lookups and known network-fetching install commands; no model is used at all. It cannot stop a program you let the agent run from using the network on its own.
+- **Installs from a hostile source.** The agent may install packages, but a command that installs from a web address, a git repository or a changed index or registry (for example `pip install --index-url http://...` or `npm install https://...`) is refused. Installing code always runs someone's code on your computer, so the agent only uses the normal registries and exact package names.
 
 ## Maintainer checklist
 
