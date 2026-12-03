@@ -63,6 +63,9 @@ pub enum CoreError {
         message: String,
     },
 
+    #[error("checks file is invalid: {0}")]
+    InvalidChecks(String),
+
     #[error("snapshot is damaged or unsafe at '{0}'; nothing was restored")]
     SnapshotCorrupt(String),
 

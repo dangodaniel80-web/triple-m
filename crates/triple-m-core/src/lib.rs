@@ -3,6 +3,7 @@
 
 pub mod backlog;
 pub mod capability;
+pub mod checks;
 pub mod deps;
 pub mod error;
 pub mod registry;
@@ -14,6 +15,7 @@ pub(crate) mod test_support;
 
 pub use backlog::{Backlog, Evidence, ExistingSolution, Problem, Scope, Status};
 pub use capability::{Capability, CapabilityError};
+pub use checks::{CheckResult, CheckSpec, CheckStatus};
 pub use deps::{check_dependencies, Ecosystem, Outcome};
 pub use error::CoreError;
 pub use registry::Registry;
