@@ -28,4 +28,26 @@ pub enum CoreError {
 
     #[error("problem backlog is not valid JSON: {0}")]
     Json(#[from] serde_json::Error),
+
+    #[error("could not access {path}")]
+    Io {
+        path: String,
+        #[source]
+        source: std::io::Error,
+    },
+
+    #[error("snapshot id '{0}' is not valid: use lowercase letters, digits and single dashes")]
+    InvalidSnapshotId(String),
+
+    #[error("a snapshot with id '{0}' already exists")]
+    SnapshotExists(String),
+
+    #[error("no snapshot with id '{0}'")]
+    SnapshotNotFound(String),
+
+    #[error("snapshot is damaged or unsafe at '{0}'; nothing was restored")]
+    SnapshotCorrupt(String),
+
+    #[error("the working tree is {bytes} bytes, over the snapshot limit of {limit} bytes")]
+    SnapshotTooLarge { bytes: u64, limit: u64 },
 }

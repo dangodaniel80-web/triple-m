@@ -6,6 +6,7 @@ pub mod capability;
 pub mod error;
 pub mod registry;
 pub mod runner;
+pub mod snapshot;
 
 #[cfg(test)]
 pub(crate) mod test_support;
@@ -15,6 +16,7 @@ pub use capability::{Capability, CapabilityError};
 pub use error::CoreError;
 pub use registry::Registry;
 pub use runner::{run_with_timeout, DEFAULT_TIMEOUT};
+pub use snapshot::{Manifest, RestorePlan};
 
 /// The problem backlog, compiled into the binary so the CLI works from any folder.
 pub const EMBEDDED_BACKLOG: &str = include_str!("../../../problems.json");
