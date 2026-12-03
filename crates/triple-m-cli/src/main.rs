@@ -14,7 +14,7 @@ use triple_m_core::snapshot::{self, DEFAULT_LIMIT_BYTES};
 
 use triple_m_core::{
     builtin_registry, check_dependencies, client_from_settings, run_plan_blocking, Backlog,
-    Capability, DiffReview, Limits, Outcome, Registry, RulesReview, Step,
+    Capability, ChangeExplain, DiffReview, Limits, Outcome, Registry, RulesReview, Step,
 };
 
 #[derive(Debug, Parser)]
@@ -71,6 +71,15 @@ enum Command {
         root: PathBuf,
     },
 
+    /// Explain the uncommitted change to a reviewer: a short summary and what to check first. The
+    /// change is sent to the model, with credentials removed first. New files not yet added to
+    /// git are listed by name only and never read.
+    Explain {
+        /// Git repository to explain.
+        #[arg(long, default_value = ".")]
+        root: PathBuf,
+    },
+
     /// Check the uncommitted change against the written rules in AGENTS.md, CLAUDE.md and
     /// rules.toml, using a model. Those rule files and the change are sent to the model, with
     /// credentials removed first. With no written rules, nothing is sent.
@@ -123,6 +132,7 @@ fn main() -> Result<()> {
         Command::Rules { root } => run_rules(&root),
         Command::Run { steps } => run_steps(&steps),
         Command::Review { root } => run_review(&root),
+        Command::Explain { root } => run_explain(&root),
         Command::RulesReview { root } => run_rules_review(&root),
     }
 }
@@ -427,6 +437,24 @@ fn run_review(root: &Path) -> Result<()> {
         Box::new(DiffReview::new(Arc::from(client))),
         root,
         "review command",
+    )
+}
+
+fn run_explain(root: &Path) -> Result<()> {
+    let client = client_from_settings(|key| std::env::var(key).ok())?;
+    let provider = client.provider().to_string();
+    let limit_kb = client.max_input_bytes() / 1000;
+    println!(
+        "This sends the uncommitted change in {} to {provider} to be explained.",
+        root.display()
+    );
+    println!(
+        "Credentials are removed first. Whole files are sent in order up to {limit_kb} KB, and the report says which files were not sent."
+    );
+    run_model_step(
+        Box::new(ChangeExplain::new(Arc::from(client))),
+        root,
+        "explain command",
     )
 }
 
