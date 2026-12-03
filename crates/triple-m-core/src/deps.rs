@@ -313,6 +313,11 @@ impl HttpRegistry {
     /// trusted, which is how curl and OpenSSL-based tools behind a TLS-inspecting proxy work.
     /// Otherwise ureq's built-in public roots are used.
     pub fn from_env() -> Result<Self, CoreError> {
+        if crate::model::local_only() {
+            return Err(CoreError::Setting(
+                "Local-only mode is on, so package names are not looked up on crates.io, npm or PyPI. Turn local-only off (TRIPLE_M_LOCAL_ONLY=0) to check dependencies.".to_string(),
+            ));
+        }
         let config = ureq::Agent::config_builder()
             .http_status_as_error(false)
             .tls_config(crate::deps::tls_from_env()?)

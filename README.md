@@ -34,6 +34,16 @@ You can download a ready-made `triple-m.exe` instead of building it.
 
 The download is built by GitHub from this repository's code. It is not signed, so Windows may show a warning the first time you run it.
 
+## Local first, cloud only if you choose
+
+triple-m runs on your own computer by default (Ollama, free). It picks the largest model you have installed. Set `TRIPLE_M_PROVIDER=auto` to use that local model first and fall back to a free cloud model (`TRIPLE_M_CLOUD=groq` or `gemini`) only when the local one keeps giving unusable answers. The screen tells you when it switches.
+
+To be sure nothing leaves your computer, turn on local-only mode: `triple-m --local-only ...`, `TRIPLE_M_LOCAL_ONLY=1`, or `/local` in the interactive screen (`/cloud` turns it off). In this mode cloud models are refused, package-registry lookups (`check-deps`) are refused, and install commands that fetch from the internet are refused. Limit: a program the agent runs on your say-so can still use the network itself.
+
+I could not test a real Ollama install in my build environment (it blocks ollama.com). The local path is tested against a stand-in local server, so please try it on your machine and report problems.
+
+triple-m checks, reviews and explains changes and keeps safety snapshots. It is not a code generator.
+
 ## Check dependencies
 
 `check-deps` reads a dependency file and checks each name against its public registry: crates.io (`Cargo.toml`), npm (`package.json`) or PyPI (`requirements.txt`). It reports names that do not exist, and names first published within 30 days.

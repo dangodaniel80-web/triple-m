@@ -22,6 +22,10 @@ What is enforced in code: paths must be relative and inside the project, with no
 
 What is not: this is not a sandbox. An approved command runs with your own permissions and may do things the program list does not name, or things a snapshot cannot undo. A model can be steered by text inside the files it reads (prompt injection). It is autonomous by default, so use it on work you can recover.
 
+## Local-only mode
+
+`--local-only` / `TRIPLE_M_LOCAL_ONLY=1` refuses cloud models, registry lookups and known network-fetching install commands, and refuses an Ollama address that is not on this computer. It cannot stop a program you let the agent run from using the network on its own.
+
 ## Maintainer checklist
 
 These settings need the repo owner's GitHub account. Do them once.

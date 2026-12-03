@@ -529,8 +529,43 @@ fn program_name(program: &str) -> String {
     lower
 }
 
+/// Package managers and git commands that download things. Refused when local-only is on.
+fn fetches_from_network(name: &str, args: &[String]) -> bool {
+    const MANAGERS: &[&str] = &[
+        "npm", "npx", "yarn", "pnpm", "pip", "pip3", "pipx", "uv", "poetry", "gem", "bundle",
+        "brew", "apt", "apt-get", "dnf", "yum", "choco", "winget", "scoop", "nuget", "dotnet",
+        "go", "mvn", "gradle",
+    ];
+    const FETCH_WORDS: &[&str] = &[
+        "install", "i", "add", "update", "upgrade", "fetch", "get", "download", "ci", "restore",
+        "sync", "publish", "push", "pull", "clone", "dlx", "create", "exec", "x", "tool",
+    ];
+    let sub = args
+        .iter()
+        .find(|a| !a.starts_with('-'))
+        .map(String::as_str);
+    match name {
+        "cargo" => matches!(
+            sub,
+            Some("add" | "install" | "update" | "fetch" | "publish" | "search")
+        ),
+        "git" => matches!(
+            sub,
+            Some("clone" | "fetch" | "pull" | "push" | "ls-remote" | "submodule")
+        ),
+        "npx" | "pipx" | "uvx" => true,
+        n if MANAGERS.contains(&n) => sub.is_some_and(|s| FETCH_WORDS.contains(&s)),
+        _ => false,
+    }
+}
+
 /// Checks a command before it is shown or run. Returns the reason when it is refused.
 pub fn check_command(command: &[String]) -> Result<(), String> {
+    check_command_with(command, crate::model::local_only())
+}
+
+/// `check_command`, with local-only given instead of read from the environment.
+pub fn check_command_with(command: &[String], local_only: bool) -> Result<(), String> {
     let program = command.first().ok_or("the command is empty.")?;
     let path = Path::new(program);
     if path.is_absolute() || program.starts_with('/') || program.starts_with('\\') {
@@ -547,6 +582,12 @@ pub fn check_command(command: &[String]) -> Result<(), String> {
     let name = program_name(program);
     if let Some(reason) = refused_program(&name, &command[1..]) {
         return Err(format!("'{name}' is refused: {reason}."));
+    }
+    if local_only && fetches_from_network(&name, &command[1..]) {
+        return Err(format!(
+            "'{name} {}' downloads from the internet, and local-only mode is on, so it is refused.",
+            command.get(1).map(String::as_str).unwrap_or("")
+        ));
     }
     Ok(())
 }
@@ -982,5 +1023,29 @@ mod tests {
             content: "x\x1b]0;t\x07".into(),
         };
         assert!(!w.describe().contains('\x1b'));
+    }
+
+    #[test]
+    fn local_only_refuses_commands_that_download() {
+        let c = |parts: &[&str]| parts.iter().map(|p| p.to_string()).collect::<Vec<_>>();
+        for cmd in [
+            c(&["npm", "install", "left-pad"]),
+            c(&["pip", "install", "requests"]),
+            c(&["cargo", "add", "serde"]),
+            c(&["git", "clone", "x"]),
+            c(&["npx", "something"]),
+            c(&["yarn", "add", "x"]),
+        ] {
+            assert!(check_command_with(&cmd, true).is_err(), "{cmd:?}");
+            assert!(check_command_with(&cmd, false).is_ok(), "{cmd:?}");
+        }
+        for cmd in [
+            c(&["cargo", "test"]),
+            c(&["npm", "test"]),
+            c(&["git", "status"]),
+            c(&["python", "x.py"]),
+        ] {
+            assert!(check_command_with(&cmd, true).is_ok(), "{cmd:?}");
+        }
     }
 }
