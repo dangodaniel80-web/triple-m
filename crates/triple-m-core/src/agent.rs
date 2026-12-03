@@ -48,7 +48,7 @@ pub const CONTEXT_LIMIT_BYTES: usize = 1_200;
 pub const GOAL_LIMIT_BYTES: usize = 500;
 /// How long to wait when a free tier says its limit was reached, and how many times to retry.
 pub const RATE_LIMIT_WAIT: Duration = Duration::from_secs(30);
-pub const RATE_LIMIT_RETRIES: usize = 3;
+pub const RATE_LIMIT_RETRIES: usize = 5;
 /// The goal used when none is given.
 pub const DEFAULT_GOAL: &str = "Find the problems in the uncommitted change in this project, \
 and tell me what a reviewer should check first.";
@@ -546,7 +546,9 @@ fn call_model(
             Ok(reply) => return Ok(reply),
             Err(e) => {
                 let message = e.to_string();
-                if message.contains("limit was reached") && attempt < config.retries {
+                // A daily limit will not clear in a minute, so waiting for it is pointless.
+                let daily = message.contains("tokens per day") || message.contains("(TPD)");
+                if message.contains("limit was reached") && !daily && attempt < config.retries {
                     attempt += 1;
                     on_event(&AgentEvent::Waiting {
                         seconds: config.retry_wait.as_secs(),
