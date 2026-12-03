@@ -95,7 +95,7 @@
       "summary": "Review capacity is now the main bottleneck. Many developers spend more time reviewing AI code than they save.",
       "evidence": [
         {"claim": "LeadDev report (377 respondents, sponsored by CodeRabbit): 45% named code review capacity as the biggest bottleneck. 82% manually review most or all AI-generated code before merging.", "url": "https://leaddev.com/?p=37832"},
-        {"claim": "BairesDev Q3 2026 barometer, reported by ITPro: 67% spend more time reviewing AI code.", "url": "https://www.itpro.com/software/development/ai-might-help-speed-up-software-development-but-81-percent-of-devs-now-spend-more-time-reviewing-code-and-its-creating-an-invisible-work-trend-thats-pushing-teams-to-the-limit"}
+        {"claim": "ITPro article on a BairesDev Q3 2026 barometer. Its headline gives 81% of developers spending more time reviewing code. An earlier summary gave 67%. Neither figure is verified: the page could not be fetched from this session.", "url": "https://www.itpro.com/software/development/ai-might-help-speed-up-software-development-but-81-percent-of-devs-now-spend-more-time-reviewing-code-and-its-creating-an-invisible-work-trend-thats-pushing-teams-to-the-limit"}
       ],
       "existing_solutions": [
         {"name": "CodeRabbit and other AI review tools", "url": "https://sdtimes.com/coderabbit-survey-finds-ai-is-producing-code-faster-than-humans-can-validate-it/"},
