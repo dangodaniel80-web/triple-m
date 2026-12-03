@@ -1,5 +1,7 @@
 //! Command-line program for triple-m.
 
+mod chat;
+
 use std::path::{Path, PathBuf};
 
 use anyhow::{bail, Context, Result};
@@ -27,12 +29,21 @@ use triple_m_core::{
     about = "An AI agent that solves everyday developer problems."
 )]
 struct Cli {
+    /// With no command, the interactive screen opens.
     #[command(subcommand)]
-    command: Command,
+    command: Option<Command>,
 }
 
 #[derive(Debug, Subcommand)]
 enum Command {
+    /// Open the interactive screen: type a goal and watch the autonomous agent work on it.
+    /// This is also what runs when you type `triple-m` with no command.
+    Chat {
+        /// The project the agent works on.
+        #[arg(long, default_value = ".")]
+        root: PathBuf,
+    },
+
     /// List the registered capabilities and the problem backlog.
     List,
 
@@ -148,7 +159,11 @@ fn main() -> Result<()> {
     let _ = dotenvy::dotenv();
     init_tracing();
     let cli = Cli::parse();
-    match cli.command {
+    let command = cli.command.unwrap_or(Command::Chat {
+        root: PathBuf::from("."),
+    });
+    match command {
+        Command::Chat { root } => chat::run(root),
         Command::List => list(),
         Command::Snapshot { root } => take_snapshot(&root),
         Command::Snapshots { root } => show_snapshots(&root),
