@@ -1,7 +1,7 @@
 //! Model clients: the language models that review code.
 //!
-//! Two providers sit behind one trait. Ollama runs on the user's machine and is the default.
-//! Anthropic is paid and is used only when the user chooses it and supplies a key.
+//! Free providers sit behind one trait: Ollama on the user's machine (the default) and Groq's
+//! free cloud tier. Anthropic is paid and refused in this build.
 //! Keys are read from the environment only, and are never printed or logged.
 
 use std::collections::HashMap;
@@ -12,6 +12,8 @@ use crate::error::CoreError;
 
 pub const DEFAULT_OLLAMA_URL: &str = "http://localhost:11434";
 pub const DEFAULT_OLLAMA_MODEL: &str = "llama3.2";
+pub const GROQ_URL: &str = "https://api.groq.com/openai/v1/chat/completions";
+pub const DEFAULT_GROQ_MODEL: &str = "openai/gpt-oss-20b";
 pub const ANTHROPIC_URL: &str = "https://api.anthropic.com/v1/messages";
 pub const ANTHROPIC_VERSION: &str = "2026-10-21";
 pub const ANTHROPIC_MODEL: &str = "claude-opus-5-5";
@@ -84,6 +86,62 @@ pub fn parse_anthropic_reply(body: &str) -> Result<String, String> {
     Ok(text.join("\n"))
 }
 
+/// The JSON body for an OpenAI-style chat completions request (no streaming).
+pub fn openai_body(model: &str, request: &ChatRequest) -> Value {
+    json!({
+        "model": model,
+        "messages": [
+            {"role": "system", "content": request.system},
+            {"role": "user", "content": request.user}
+        ]
+    })
+}
+
+/// The reply text from an OpenAI-style response: `choices[0].message.content`.
+pub fn parse_openai_reply(body: &str) -> Result<String, String> {
+    let value: Value = serde_json::from_str(body).map_err(|e| format!("reply is not JSON: {e}"))?;
+    value
+        .pointer("/choices/0/message/content")
+        .and_then(Value::as_str)
+        .map(str::to_string)
+        .ok_or_else(|| "reply has no choices[0].message.content".to_string())
+}
+
+/// Groq's OpenAI-compatible chat endpoint. The key is sent only in the Authorization header.
+pub struct GroqClient {
+    api_key: String,
+    pub model: String,
+}
+
+impl GroqClient {
+    pub fn new(api_key: String, model: String) -> Self {
+        Self { api_key, model }
+    }
+}
+
+impl ModelClient for GroqClient {
+    fn provider(&self) -> &str {
+        "groq"
+    }
+
+    fn complete(&self, request: &ChatRequest) -> Result<String, CoreError> {
+        let body = openai_body(&self.model, request);
+        let auth = format!("Bearer {}", self.api_key);
+        let headers = [("Authorization", auth.as_str())];
+        let (status, text) = post("groq", GROQ_URL, &headers, &body)?;
+        if status != 200 {
+            return Err(CoreError::Model {
+                provider: "groq".into(),
+                message: format!("HTTP {status}: {}", short(&text)),
+            });
+        }
+        parse_openai_reply(&text).map_err(|message| CoreError::Model {
+            provider: "groq".into(),
+            message,
+        })
+    }
+}
+
 /// Ollama on the user's machine.
 pub struct OllamaClient {
     pub base_url: String,
@@ -102,11 +160,14 @@ impl AnthropicClient {
     }
 }
 
-fn agent() -> ureq::Agent {
+/// The HTTP agent for model calls. Uses the same TLS roots as the dependency check, so a
+/// TLS-inspecting proxy works when `SSL_CERT_FILE` is set.
+fn agent() -> Result<ureq::Agent, CoreError> {
     let config = ureq::Agent::config_builder()
         .http_status_as_error(false)
+        .tls_config(crate::deps::tls_from_env()?)
         .build();
-    ureq::Agent::new_with_config(config)
+    Ok(ureq::Agent::new_with_config(config))
 }
 
 /// Sends a JSON POST and returns (status, body). Errors name the provider, never the key.
@@ -120,7 +181,9 @@ fn post(
         provider: provider.to_string(),
         message,
     };
-    let mut request = agent().post(url).header("Content-Type", "application/json");
+    let mut request = agent()?
+        .post(url)
+        .header("Content-Type", "application/json");
     for (name, value) in headers {
         request = request.header(*name, *value);
     }
@@ -186,7 +249,7 @@ impl ModelClient for AnthropicClient {
     }
 }
 
-/// Picks the provider. This build is free-only: it always uses Ollama on the user's machine.
+/// Picks the provider. This build is free-only: Ollama (the default) or Groq's free tier.
 /// Anthropic is paid, so choosing it is refused. The Anthropic client code is kept but unused.
 pub fn client_from_settings(
     raw: impl Fn(&str) -> Option<String>,
@@ -202,11 +265,22 @@ pub fn client_from_settings(
             base_url: get("OLLAMA_HOST").unwrap_or_else(|| DEFAULT_OLLAMA_URL.to_string()),
             model: get("OLLAMA_MODEL").unwrap_or_else(|| DEFAULT_OLLAMA_MODEL.to_string()),
         })),
+        "groq" => {
+            let key = get("GROQ_API_KEY").ok_or_else(|| {
+                CoreError::Setting(
+                    "GROQ_API_KEY is not set. Put it in .env or the environment. It is never printed.".to_string(),
+                )
+            })?;
+            Ok(Box::new(GroqClient::new(
+                key,
+                get("GROQ_MODEL").unwrap_or_else(|| DEFAULT_GROQ_MODEL.to_string()),
+            )))
+        }
         "anthropic" => Err(CoreError::Setting(
-            "Anthropic is disabled in this build because it is paid. Use TRIPLE_M_PROVIDER=ollama or leave it blank.".to_string(),
+            "Anthropic is disabled in this build because it is paid. Use TRIPLE_M_PROVIDER=ollama or groq, or leave it blank.".to_string(),
         )),
         other => Err(CoreError::Setting(format!(
-            "TRIPLE_M_PROVIDER '{other}' is not known: use ollama"
+            "TRIPLE_M_PROVIDER '{other}' is not known: use ollama or groq"
         ))),
     }
 }
@@ -264,6 +338,35 @@ mod tests {
     fn ollama_is_the_default_provider() {
         let client = client_from_settings(settings_from(HashMap::new())).unwrap();
         assert_eq!(client.provider(), "ollama");
+    }
+
+    #[test]
+    fn groq_is_chosen_with_a_key_and_needs_one() {
+        let with_key = client_from_settings(settings_from(HashMap::from([
+            ("TRIPLE_M_PROVIDER", "groq"),
+            ("GROQ_API_KEY", "test-key"),
+        ])))
+        .unwrap();
+        assert_eq!(with_key.provider(), "groq");
+        let without = client_from_settings(settings_from(HashMap::from([(
+            "TRIPLE_M_PROVIDER",
+            "groq",
+        )])));
+        assert!(matches!(without, Err(CoreError::Setting(ref m)) if m.contains("GROQ_API_KEY")));
+    }
+
+    #[test]
+    fn openai_reply_is_read_from_the_first_choice() {
+        let reply = r#"{"choices":[{"message":{"role":"assistant","content":"Looks fine."}}]}"#;
+        assert_eq!(parse_openai_reply(reply).unwrap(), "Looks fine.");
+        assert!(parse_openai_reply(r#"{"choices":[]}"#).is_err());
+    }
+
+    #[test]
+    fn openai_body_has_system_and_user_turns() {
+        let body = openai_body("m", &request());
+        assert_eq!(body["messages"][0]["role"], "system");
+        assert_eq!(body["messages"][1]["content"], "diff text");
     }
 
     #[test]

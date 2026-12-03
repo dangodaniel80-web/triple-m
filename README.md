@@ -102,9 +102,12 @@ cargo run -p triple-m-cli -- run dependency-check=Cargo.toml rules-check=path/to
 cargo run -p triple-m-cli -- review --root path/to/repo
 ```
 
-- **Free only.** The tool uses Ollama, which runs on your machine. Install it from https://ollama.com, then run `ollama pull llama3.2`. Set `OLLAMA_MODEL` to use another model. Paid providers are disabled in this build.
+- **Free only.** Two providers are allowed:
+  - `groq` (cloud, free tier): set `TRIPLE_M_PROVIDER=groq` and `GROQ_API_KEY`. Create the key yourself at https://console.groq.com. The diff is sent to Groq, so check its data policy before reviewing private code. Set `GROQ_MODEL` to change the model (default `openai/gpt-oss-20b`).
+  - `ollama` (on your machine, the default): install it from https://ollama.com, then run `ollama pull llama3.2`. Set `OLLAMA_MODEL` to use another model.
+  - Anthropic is disabled in this build because it is paid.
 - Credentials are removed from the diff before it is sent. The diff is capped at 200 KB.
-- The command says that the diff goes to Ollama on your machine before it runs.
+- The command says which provider receives the diff before it runs.
 - Settings can go in a `.env` file in the folder you run the command from. Copy `.env.example` to start.
 
 ## Problems
