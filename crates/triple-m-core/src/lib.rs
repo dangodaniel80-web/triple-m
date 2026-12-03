@@ -7,10 +7,13 @@ pub mod capability;
 pub mod checks;
 pub mod deps;
 pub mod error;
+pub mod model;
 pub mod orchestrator;
 pub mod registry;
+pub mod review;
 pub mod rules;
 pub mod runner;
+pub mod secrets;
 pub mod snapshot;
 
 #[cfg(test)]
@@ -21,8 +24,10 @@ pub use capability::{Capability, CapabilityError};
 pub use checks::{CheckResult, CheckSpec, CheckStatus};
 pub use deps::{check_dependencies, Ecosystem, Outcome};
 pub use error::CoreError;
+pub use model::{client_from_settings, ModelClient};
 pub use orchestrator::{run_plan, run_plan_blocking, Limits, Step, StepReport};
 pub use registry::Registry;
+pub use review::DiffReview;
 pub use rules::{Rule, Violation};
 pub use runner::{run_with_timeout, DEFAULT_TIMEOUT};
 pub use snapshot::{Manifest, RestorePlan};
