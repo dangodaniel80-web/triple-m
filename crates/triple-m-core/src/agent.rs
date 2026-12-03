@@ -25,10 +25,11 @@ use crate::actions::{
     Mutation, CHANGE_TOOLS, LOOK_TOOLS,
 };
 use crate::capabilities::{dependency_check_report, rules_check_report};
+use crate::explain::explain_repo;
 use crate::explain::{split_sections, untracked_files};
 use crate::model::{ChatRequest, ModelClient, MAX_MODEL_CALLS_PER_RUN};
-use crate::review::{cap, git_diff};
-use crate::rules_review::{gather_rules, RULE_FILES};
+use crate::review::{cap, git_diff, review_repo};
+use crate::rules_review::{gather_rules, review_rules, RULE_FILES};
 use crate::secrets::redact;
 use crate::snapshot;
 
@@ -59,6 +60,9 @@ pub const TOOLS: &[(&str, &str)] = &[
     ("read_diff", "shows the change to one file, as it appears in the diff. Input: a path from changed_files."),
     ("read_rules", "shows the written project rules (AGENTS.md, CLAUDE.md, and the descriptions in rules.toml). Input: none."),
     ("rules_check", "runs the pattern rules in rules.toml over the project and lists every line that breaks one. Input: none."),
+    ("review_change", "asks a separate reviewer model to review the uncommitted change and report bugs and risks. Input: none. Takes one model call."),
+    ("explain_change", "asks a separate model to explain the uncommitted change for a human reviewer and list what to check first. Input: none. Takes one model call."),
+    ("check_written_rules", "asks a separate model which of the written project rules (AGENTS.md, CLAUDE.md, rules.toml descriptions) the uncommitted change breaks. Input: none. Takes one model call."),
     ("dependency_check", "checks each package name in a dependency file against its public registry, for names that do not exist or are very new. Input: Cargo.toml, package.json or requirements.txt, as a path inside the project."),
 ];
 
@@ -355,6 +359,20 @@ pub fn run_tool(root: &Path, name: &str, input: &str) -> Result<String, String> 
     }
 }
 
+/// The tools that hand a job to another model call. Returns None for any other tool name.
+fn run_specialist(
+    root: &Path,
+    name: &str,
+    client: &dyn ModelClient,
+) -> Option<Result<String, String>> {
+    match name {
+        "review_change" => Some(review_repo(root, client)),
+        "explain_change" => Some(explain_repo(root, client)),
+        "check_written_rules" => Some(review_rules(root, client)),
+        _ => None,
+    }
+}
+
 const NEXT_LINE: &str = "Reply with your next action as one JSON object.";
 const FINAL_LINE: &str = "You have no steps left. Reply now with {\"action\": \"finish\", \
 \"report\": \"...\"} and write your report from what you have.";
@@ -626,7 +644,13 @@ object; reply with only the JSON object as plain text";
                     input: input.clone(),
                     reason: reason.clone(),
                 });
-                let result = if is_look_tool(&name) || is_change_tool(&name) {
+                let specialist = run_specialist(root, &name, client);
+                if specialist.is_some() {
+                    calls += 1;
+                }
+                let result = if let Some(done) = specialist {
+                    done
+                } else if is_look_tool(&name) || is_change_tool(&name) {
                     match approver.as_deref_mut() {
                         Some(approve) => run_change_tool(
                             root,
@@ -1310,5 +1334,20 @@ mod tests {
             Some(&mut allow),
         );
         assert_eq!(outcome.steps.len(), MAX_CHANGE_STEPS);
+    }
+
+    #[test]
+    fn the_agent_can_hand_a_job_to_a_specialist_model() {
+        let repo = repo_with_change("fn a() {}\nfn b() {}\n");
+        let client = Script::new(&[
+            r#"{"action":"review_change","input":"","reason":"get a second opinion"}"#,
+            "SPECIALIST SAYS: looks fine",
+            FINISH,
+        ]);
+        let outcome = run_agent(repo.path(), "go", &client, &fast(), &mut quiet);
+        assert!(outcome.finished);
+        assert!(!outcome.steps[0].failed, "{}", outcome.steps[0].observation);
+        assert!(outcome.steps[0].observation.contains("SPECIALIST SAYS"));
+        assert_eq!(outcome.model_calls, 3);
     }
 }
