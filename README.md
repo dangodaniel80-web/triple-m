@@ -144,8 +144,7 @@ cargo run -p triple-m-cli -- rules-review --root path/to/repo
 
 Run `triple-m` with no command (or `triple-m chat --root path/to/project`) to open a coloured, interactive screen. Type a goal in plain words and watch the agent work, step by step. The agent is the same one as the `agent` command, with the same limits and the same snapshot before the first change.
 
-- It starts in **asks before changes** mode: each change is shown, and you press one key: `y` yes, `n` no, `a` yes to all from now on.
-- `/auto` switches to **autonomous** mode after you type `yes` once. `/read` makes it look only. `/ask` goes back to asking.
+- It starts in **autonomous** mode: it changes things without asking, and takes a snapshot first. `/ask` makes it show each change and wait for one key: `y` yes, `n` no, `a` yes to all from now on. `/read` makes it look only. `/auto` goes back to autonomous. Set `TRIPLE_M_MODE=ask` (or `read`) in `.env` to start in another mode.
 - `/steps N`, `/snapshots`, `/restore ID` (add `yes` to apply), `/help`, `/quit`.
 - `/color cyan|blue|violet|green|amber` changes the accent colour. Set `TRIPLE_M_COLOR` in `.env` to keep one. Set `NO_COLOR=1` for no colour.
 - Each goal is a separate run: it does not remember the previous goal.
@@ -162,22 +161,21 @@ cargo run -p triple-m-cli -- agent --root path/to/repo --goal "Check whether the
 
 Read-only, it can use five tools, and only these: `changed_files`, `read_diff`, `read_rules`, `rules_check` and `dependency_check`. The model chooses which, in what order, and when to stop. It prints each step as it happens.
 
-**By default it can only read.** To let it act, add one of two flags:
+**By default it is autonomous:** it edits, deletes, runs commands and installs without asking. To change that:
 
 ```bash
-# Asks you before every change (y = yes, n = no, a = yes to all from now on):
-cargo run -p triple-m-cli -- agent --root path/to/repo --allow-changes --goal "Fix the failing test"
-# Never asks. You type "yes" once at the start:
-cargo run -p triple-m-cli -- agent --root path/to/repo --autonomous --goal "Fix the failing test and run it"
+cargo run -p triple-m-cli -- agent --root path/to/repo --goal "Fix the failing test"             # autonomous (default)
+cargo run -p triple-m-cli -- agent --root path/to/repo --ask --goal "Fix the failing test"       # asks before each change (y = yes, n = no, a = yes to all)
+cargo run -p triple-m-cli -- agent --root path/to/repo --read-only                               # looks only
 ```
 
-With a flag, it gets these extra tools: `list_files`, `read_file`, `write_file`, `replace_text`, `delete_path` and `run_command`. Installing is done with `run_command`, for example `cargo add serde` or `npm install left-pad`.
+In the default and `--ask` modes it gets these extra tools: `list_files`, `read_file`, `write_file`, `replace_text`, `delete_path` and `run_command`. Installing is done with `run_command`, for example `cargo add serde` or `npm install left-pad`.
 
-- **A snapshot is taken before the first change**, in both modes. The run ends by printing how to go back (`restore <id> --yes`). Restore puts old files back. It does not delete files the agent created, and `.env`, `.git` and `target/` are not in snapshots.
-- **Not a sandbox.** A command runs with your own permissions, with no shell, in the project folder, for at most 2 minutes. A program can do more than a snapshot can undo, such as change files outside the project. Use `--autonomous` only on a project you can afford to lose or have in git.
+- **A snapshot is taken before the first change**, in both change modes. The run ends by printing how to go back (`restore <id> --yes`). Restore puts old files back. It does not delete files the agent created, and `.env`, `.git` and `target/` are not in snapshots.
+- **Not a sandbox.** A command runs with your own permissions, with no shell, in the project folder, for at most 2 minutes. A program can do more than a snapshot can undo, such as change files outside the project. Because it is autonomous by default, use it on a project you can afford to lose or have in git.
 - **Refused in code, whatever the model says:** paths outside the project, `..`, symbolic links, `.git`, `.triple-m`, `.env` files and key files (`.pem`, `.key`, `id_rsa` and similar); a list of programs that can wipe a disk or take over the machine (`sudo`, `format`, `dd`, `shutdown`), delete outside the snapshot (`rm`, `del`), send files out (`curl`, `wget`, `ssh`, `scp`), or run unchecked text (`sh`, `bash`, `cmd`, `powershell`); and `git push`, `git clean`, `git reset --hard`. The list is a guard against mistakes. It is not complete, and a program such as `python` could still do these things.
 - Commands start without any environment variable whose name contains KEY, TOKEN, SECRET or PASSWORD, so they do not inherit your API keys.
-- File contents it reads and the output of its commands are sent to the model, with credentials removed first. Text in a file can try to give the model orders. In `--autonomous` mode that is a real risk, so do not point it at code you do not trust.
+- File contents it reads and the output of its commands are sent to the model, with credentials removed first. Text in a file can try to give the model orders. In autonomous mode that is a real risk, so do not point it at code you do not trust.
 - It stops after `--max-steps` steps (default 12, at most 25).
 
 - Limits are enforced in code, not left to the model: at most 8 steps and 10 model calls per run, a fixed tool list, and each tool checks its own input. `read_diff` serves only files in the change. `dependency_check` takes only `Cargo.toml`, `package.json` or `requirements.txt` inside the project, and does not follow links.
