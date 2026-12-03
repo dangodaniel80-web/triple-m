@@ -64,7 +64,7 @@ enum Command {
     },
 
     /// Send the uncommitted change in a git repository to a model for review. The model is
-    /// Ollama on your machine unless TRIPLE_M_PROVIDER=anthropic. Credentials are removed first.
+    /// Ollama on your machine by default, or Groq's free tier with TRIPLE_M_PROVIDER=groq. Credentials are removed first.
     Review {
         /// Git repository to review.
         #[arg(long, default_value = ".")]

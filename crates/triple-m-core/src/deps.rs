@@ -313,40 +313,48 @@ impl HttpRegistry {
     /// trusted, which is how curl and OpenSSL-based tools behind a TLS-inspecting proxy work.
     /// Otherwise ureq's built-in public roots are used.
     pub fn from_env() -> Result<Self, CoreError> {
-        let mut tls = ureq::tls::TlsConfig::builder();
-        if let Some(path) = std::env::var_os("SSL_CERT_FILE") {
-            let display = path.to_string_lossy().into_owned();
-            let bytes = std::fs::read(&path).map_err(|e| CoreError::CertificateFile {
-                path: display.clone(),
-                message: e.to_string(),
-            })?;
-            let mut certs = Vec::new();
-            for item in ureq::tls::parse_pem(&bytes) {
-                let item = item.map_err(|e| CoreError::CertificateFile {
-                    path: display.clone(),
-                    message: e.to_string(),
-                })?;
-                if let ureq::tls::PemItem::Certificate(cert) = item {
-                    certs.push(cert);
-                }
-            }
-            if certs.is_empty() {
-                return Err(CoreError::CertificateFile {
-                    path: display,
-                    message: "no certificates found".to_string(),
-                });
-            }
-            tls = tls.root_certs(ureq::tls::RootCerts::Specific(std::sync::Arc::new(certs)));
-        }
         let config = ureq::Agent::config_builder()
             .http_status_as_error(false)
-            .tls_config(tls.build())
+            .tls_config(crate::deps::tls_from_env()?)
             .build();
         Ok(Self {
             agent: ureq::Agent::new_with_config(config),
             last: Mutex::new(None),
         })
     }
+}
+
+/// TLS roots for outgoing requests, shared by the registry and model clients. When
+/// `SSL_CERT_FILE` is set, its certificates are the only roots trusted, which is how
+/// curl and OpenSSL-based tools behind a TLS-inspecting proxy work. Otherwise ureq's
+/// built-in public roots are used.
+pub(crate) fn tls_from_env() -> Result<ureq::tls::TlsConfig, CoreError> {
+    let mut tls = ureq::tls::TlsConfig::builder();
+    if let Some(path) = std::env::var_os("SSL_CERT_FILE") {
+        let display = path.to_string_lossy().into_owned();
+        let bytes = std::fs::read(&path).map_err(|e| CoreError::CertificateFile {
+            path: display.clone(),
+            message: e.to_string(),
+        })?;
+        let mut certs = Vec::new();
+        for item in ureq::tls::parse_pem(&bytes) {
+            let item = item.map_err(|e| CoreError::CertificateFile {
+                path: display.clone(),
+                message: e.to_string(),
+            })?;
+            if let ureq::tls::PemItem::Certificate(cert) = item {
+                certs.push(cert);
+            }
+        }
+        if certs.is_empty() {
+            return Err(CoreError::CertificateFile {
+                path: display,
+                message: "no certificates found".to_string(),
+            });
+        }
+        tls = tls.root_certs(ureq::tls::RootCerts::Specific(std::sync::Arc::new(certs)));
+    }
+    Ok(tls.build())
 }
 
 impl HttpRegistry {
