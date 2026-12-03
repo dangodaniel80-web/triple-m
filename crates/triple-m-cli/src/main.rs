@@ -6,13 +6,15 @@ use anyhow::{bail, Context, Result};
 use chrono::Utc;
 use clap::{Parser, Subcommand};
 use std::sync::Arc;
+use std::time::Duration;
 use triple_m_core::checks::{self, CheckStatus, CHECKS_FILE, DEFAULT_CHECK_TIMEOUT};
 use triple_m_core::deps::{self, HttpRegistry, RECENT_DAYS};
 use triple_m_core::rules::{self, RULES_FILE};
 use triple_m_core::snapshot::{self, DEFAULT_LIMIT_BYTES};
 
 use triple_m_core::{
-    builtin_registry, check_dependencies, run_plan_blocking, Backlog, Limits, Outcome, Step,
+    builtin_registry, check_dependencies, client_from_settings, run_plan_blocking, Backlog,
+    DiffReview, Limits, Outcome, Registry, Step,
 };
 
 #[derive(Debug, Parser)]
@@ -61,6 +63,14 @@ enum Command {
         steps: Vec<String>,
     },
 
+    /// Send the uncommitted change in a git repository to a model for review. The model is
+    /// Ollama on your machine unless TRIPLE_M_PROVIDER=anthropic. Credentials are removed first.
+    Review {
+        /// Git repository to review.
+        #[arg(long, default_value = ".")]
+        root: PathBuf,
+    },
+
     /// Find lines that break a rule in rules.toml. Exits 1 if any line breaks a rule.
     Rules {
         /// Project folder that holds rules.toml.
@@ -90,6 +100,8 @@ enum Command {
 }
 
 fn main() -> Result<()> {
+    // Settings and keys may come from a .env file in the folder the command runs in.
+    let _ = dotenvy::dotenv();
     init_tracing();
     let cli = Cli::parse();
     match cli.command {
@@ -101,6 +113,7 @@ fn main() -> Result<()> {
         Command::Checks { root } => run_checks(&root),
         Command::Rules { root } => run_rules(&root),
         Command::Run { steps } => run_steps(&steps),
+        Command::Review { root } => run_review(&root),
     }
 }
 
@@ -389,4 +402,36 @@ fn run_steps(arguments: &[String]) -> Result<()> {
         bail!("{failed} step(s) failed");
     }
     Ok(())
+}
+
+fn run_review(root: &Path) -> Result<()> {
+    let client = client_from_settings(|key| std::env::var(key).ok())?;
+    let provider = client.provider().to_string();
+    println!(
+        "This sends the uncommitted change in {} to {provider} for review.",
+        root.display()
+    );
+    println!("Credentials are removed first, and the diff is capped at 200 KB.");
+
+    let mut registry = Registry::new();
+    registry.register(Box::new(DiffReview::new(Arc::from(client))))?;
+    let steps = vec![Step {
+        capability: "diff-review".to_string(),
+        input: root.display().to_string(),
+        reason: "review command".to_string(),
+    }];
+    // A model reply can take minutes, so this step gets more time than the default.
+    let limits = Limits {
+        step_timeout: Duration::from_secs(600),
+        ..Limits::default()
+    };
+    let reports = run_plan_blocking(Arc::new(registry), steps, limits)?;
+    match &reports[0].outcome {
+        Ok(text) => {
+            println!();
+            println!("{text}");
+            Ok(())
+        }
+        Err(message) => bail!("review failed: {message}"),
+    }
 }
