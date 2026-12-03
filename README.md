@@ -40,6 +40,7 @@ triple-m is free to run and uses free cloud models only. Nothing is paid, and th
 
 - **Groq (free tier), the default.** Create a free key yourself at https://console.groq.com and put `GROQ_API_KEY` in `.env`. The default model is `qwen/qwen3.8-27b`. It is on Groq's own model list, and it followed this program's edit instructions in testing. `openai/gpt-oss-120b` is a second strong free model with its own daily limit.
 - **Gemini (free tier).** Set `GEMINI_API_KEY` and `GEMINI_MODEL` (copy a current name from Google AI Studio). Not verified here, because Google's site was not reachable from my build environment.
+- **Power level.** The models run on the provider's computers, so your own PC's size does not matter. `TRIPLE_M_POWER=high` uses the largest free model (`openai/gpt-oss-120b`), `balanced` (default) uses `qwen/qwen3.8-27b`, and `low` uses the lightest and quickest (`openai/gpt-oss-20b`). `GROQ_MODEL` overrides it. `/model` shows which one is answering.
 - **`TRIPLE_M_PROVIDER=auto` (the default).** Uses Groq first. If it is rate-limited or keeps giving unusable replies, a second free model takes over (Gemini if you set it up, otherwise the second Groq model), and the screen tells you.
 - **Offline mode.** `triple-m --local-only ...` or `TRIPLE_M_LOCAL_ONLY=1` uses no model and asks no package registry, so triple-m itself sends nothing out. Only the offline checks work (`rules`, `snapshot`, `restore`, `checks`). A program the agent runs on your say-so can still use the network.
 

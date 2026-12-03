@@ -16,6 +16,8 @@ pub const GROQ_URL: &str = "https://api.groq.com/openai/v1/chat/completions";
 /// The default Groq model. Listed by Groq's own model list when checked; it followed this
 /// program's edit instructions correctly in testing.
 pub const DEFAULT_GROQ_MODEL: &str = "qwen/qwen3.8-27b";
+/// The lighter free Groq model: quicker, with its own separate daily limit.
+pub const LIGHT_GROQ_MODEL: &str = "openai/gpt-oss-20b";
 /// A second strong free Groq model. It has its own daily limit, so it is the backup when the
 /// default one is rate-limited or unusable.
 pub const BACKUP_GROQ_MODEL: &str = "openai/gpt-oss-120b";
@@ -52,6 +54,10 @@ pub trait ModelClient: Send + Sync {
     /// valid JSON does so here, which helps small local models.
     fn complete_json(&self, request: &ChatRequest) -> Result<String, CoreError> {
         self.complete(request)
+    }
+    /// The model name in use, for display. Empty when a client does not say.
+    fn model_name(&self) -> &str {
+        ""
     }
     /// Called when the model keeps giving unusable replies. A client that has a stronger model
     /// to fall back on switches to it and returns true.
@@ -121,6 +127,10 @@ impl GroqClient {
 }
 
 impl ModelClient for GroqClient {
+    fn model_name(&self) -> &str {
+        &self.model
+    }
+
     fn provider(&self) -> &str {
         "groq"
     }
@@ -374,6 +384,10 @@ impl FallbackClient {
 }
 
 impl ModelClient for FallbackClient {
+    fn model_name(&self) -> &str {
+        self.current().model_name()
+    }
+
     fn provider(&self) -> &str {
         self.current().provider()
     }
@@ -476,7 +490,22 @@ pub fn client_from_settings(
         .unwrap_or_else(|| "auto".to_string())
         .trim()
         .to_ascii_lowercase();
-    let groq_model = get("GROQ_MODEL").unwrap_or_else(|| DEFAULT_GROQ_MODEL.to_string());
+    // The models run on the provider's computers, so this computer's size does not matter.
+    // TRIPLE_M_POWER picks how strong: high (largest), balanced (default) or low (lightest).
+    let by_power = match get("TRIPLE_M_POWER")
+        .map(|v| v.trim().to_ascii_lowercase())
+        .as_deref()
+    {
+        Some("high" | "strong") => BACKUP_GROQ_MODEL,
+        Some("low" | "light") => LIGHT_GROQ_MODEL,
+        Some("balanced" | "normal") | None => DEFAULT_GROQ_MODEL,
+        Some(other) => {
+            return Err(CoreError::Setting(format!(
+                "TRIPLE_M_POWER '{other}' is not known: use high, balanced or low"
+            )))
+        }
+    };
+    let groq_model = get("GROQ_MODEL").unwrap_or_else(|| by_power.to_string());
     match provider.as_str() {
         "auto" => {
             let primary: Box<dyn ModelClient> = match make_groq(&get, &groq_model) {
@@ -486,10 +515,17 @@ pub fn client_from_settings(
             };
             let backup: Option<Box<dyn ModelClient>> = match make_gemini(&get) {
                 Ok(gemini) => Some(Box::new(gemini)),
-                Err(_) if groq_model != BACKUP_GROQ_MODEL => make_groq(&get, BACKUP_GROQ_MODEL)
-                    .ok()
-                    .map(|g| Box::new(g) as Box<dyn ModelClient>),
-                Err(_) => None,
+                Err(_) => {
+                    // A different strong model, which has its own daily limit.
+                    let other = if groq_model == BACKUP_GROQ_MODEL {
+                        DEFAULT_GROQ_MODEL
+                    } else {
+                        BACKUP_GROQ_MODEL
+                    };
+                    make_groq(&get, other)
+                        .ok()
+                        .map(|g| Box::new(g) as Box<dyn ModelClient>)
+                }
             };
             Ok(Box::new(FallbackClient::new(primary, backup)))
         }
@@ -701,5 +737,25 @@ mod tests {
             client_from_settings(env(&[("TRIPLE_M_PROVIDER", "groq"), ("GROQ_API_KEY", "k")]))
                 .unwrap();
         assert!(!client.escalate());
+    }
+
+    #[test]
+    fn power_levels_pick_different_free_models() {
+        let model_for = |power: &'static str| {
+            let c = client_from_settings(env(&[
+                ("GROQ_API_KEY", "k"),
+                ("TRIPLE_M_PROVIDER", "groq"),
+                ("TRIPLE_M_POWER", power),
+            ]))
+            .unwrap();
+            c.model_name().to_string()
+        };
+        assert_eq!(model_for("high"), BACKUP_GROQ_MODEL);
+        assert_eq!(model_for("low"), LIGHT_GROQ_MODEL);
+        assert_eq!(model_for("balanced"), DEFAULT_GROQ_MODEL);
+        let err = client_from_settings(env(&[("GROQ_API_KEY", "k"), ("TRIPLE_M_POWER", "huge")]))
+            .err()
+            .unwrap();
+        assert!(err.to_string().contains("high, balanced or low"), "{err}");
     }
 }
