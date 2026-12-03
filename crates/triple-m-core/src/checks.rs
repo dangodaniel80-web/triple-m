@@ -6,6 +6,7 @@
 use std::io::Read;
 use std::path::Path;
 use std::process::{Command, Stdio};
+use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Mutex};
 use std::thread;
 use std::time::{Duration, Instant};
@@ -186,9 +187,18 @@ fn run_inner(spec: &CheckSpec, root: &Path, limit: Duration, scrub: bool) -> Che
 
     // Do not wait for the readers. A child that outlives the killed command can keep the
     // pipes open, so take whatever output has arrived so far.
+    // A command that ended on its own has closed its pipes, so its readers are about to finish:
+    // give them a moment, or a fast command's last output can be missed.
+    let captures: Vec<Capture> = [out_reader, err_reader].into_iter().flatten().collect();
+    let grace = Instant::now();
+    while grace.elapsed() < Duration::from_secs(2)
+        && !captures.iter().all(|c| c.done.load(Ordering::SeqCst))
+    {
+        thread::sleep(Duration::from_millis(5));
+    }
     let mut output = String::new();
-    for buffer in [out_reader, err_reader].into_iter().flatten() {
-        if let Ok(text) = buffer.lock() {
+    for capture in &captures {
+        if let Ok(text) = capture.buffer.lock() {
             output.push_str(&text);
         }
     }
@@ -217,9 +227,11 @@ impl CheckStatus {
 }
 
 /// Reads a pipe in the background. The text read so far is shared through the returned buffer.
-fn read_all<R: Read + Send + 'static>(mut pipe: R) -> Arc<Mutex<String>> {
+fn read_all<R: Read + Send + 'static>(mut pipe: R) -> Capture {
     let buffer = Arc::new(Mutex::new(String::new()));
+    let done = Arc::new(AtomicBool::new(false));
     let writer = Arc::clone(&buffer);
+    let finished = Arc::clone(&done);
     thread::spawn(move || {
         let mut chunk = [0u8; 4096];
         loop {
@@ -241,8 +253,15 @@ fn read_all<R: Read + Send + 'static>(mut pipe: R) -> Arc<Mutex<String>> {
                 }
             }
         }
+        finished.store(true, Ordering::SeqCst);
     });
-    buffer
+    Capture { buffer, done }
+}
+
+/// Output being read from a pipe in the background, and whether the pipe has reached its end.
+struct Capture {
+    buffer: Arc<Mutex<String>>,
+    done: Arc<AtomicBool>,
 }
 
 #[cfg(test)]
@@ -382,7 +401,13 @@ mod tests {
         let dir = tempfile::tempdir().unwrap();
         let spec = CheckSpec {
             name: "lots".into(),
-            command: vec!["seq".into(), "1".into(), "3000000".into()],
+            command: vec![
+                "seq".into(),
+                "-f".into(),
+                "%.0f".into(),
+                "1".into(),
+                "3000000".into(),
+            ],
         };
         let result = run_check(&spec, dir.path(), Duration::from_secs(60));
         assert!(result.status.is_pass());

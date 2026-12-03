@@ -29,9 +29,9 @@ use triple_m_core::{
     about = "An AI agent that solves everyday developer problems."
 )]
 struct Cli {
-    /// Use only models on this computer. Cloud models are refused and no package registry is
-    /// asked about dependencies, so triple-m itself sends nothing out. Same as setting
-    /// TRIPLE_M_LOCAL_ONLY=1.
+    /// Offline mode: no model is used and no package registry is asked, so triple-m itself
+    /// sends nothing out. Only the offline checks work (rules, snapshots, restore, checks).
+    /// Same as setting TRIPLE_M_LOCAL_ONLY=1.
     #[arg(long, global = true)]
     local_only: bool,
 
@@ -93,7 +93,7 @@ enum Command {
     },
 
     /// Send the uncommitted change in a git repository to a model for review. The model is
-    /// Ollama on your machine by default, or Groq's free tier with TRIPLE_M_PROVIDER=groq. Credentials are removed first.
+    /// a free cloud model (Groq by default; Gemini with TRIPLE_M_PROVIDER=gemini). Credentials are removed first.
     Review {
         /// Git repository to review.
         #[arg(long, default_value = ".")]
