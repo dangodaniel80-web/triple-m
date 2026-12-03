@@ -116,6 +116,12 @@ pub enum AgentEvent {
     Waiting {
         seconds: u64,
     },
+    /// The model in use changed, for example from a local model to a cloud model that took over
+    /// because the local one kept giving unusable replies or could not be reached.
+    ProviderChanged {
+        from: String,
+        to: String,
+    },
     /// A snapshot was taken before the first change.
     Snapshotted {
         id: String,
@@ -525,7 +531,7 @@ fn call_model(
 ) -> Result<String, String> {
     let mut attempt = 0;
     loop {
-        match client.complete(request) {
+        match client.complete_json(request) {
             Ok(reply) => return Ok(reply),
             Err(e) => {
                 let message = e.to_string();
@@ -665,6 +671,10 @@ pub fn run_agent_with(
         snapshot: None,
         changes: 0,
     };
+    let mut provider_now = client.provider().to_string();
+    // Unusable replies in a row. Two in a row mean the model is too weak for this job, so a
+    // stronger one is tried if there is one.
+    let mut bad_streak = 0usize;
 
     for number in 1..=max_steps {
         let request = ChatRequest {
@@ -672,7 +682,15 @@ pub fn run_agent_with(
             user: build_user_with(&goal_text, &context, &steps, budget, NEXT_LINE),
         };
         calls += 1;
-        let reply = match call_model(client, &request, config, on_event) {
+        let reply_result = call_model(client, &request, config, on_event);
+        if client.provider() != provider_now {
+            let to = client.provider().to_string();
+            on_event(&AgentEvent::ProviderChanged {
+                from: std::mem::replace(&mut provider_now, to.clone()),
+                to,
+            });
+        }
+        let reply = match reply_result {
             Ok(reply) => reply,
             // Some services reject a reply the model wrote as a function call. That is an
             // unusable reply, not a failed run: tell the model and let it try again.
@@ -712,6 +730,10 @@ object; reply with only the JSON object as plain text";
                     observation: format!("Your reply could not be used: {problem}."),
                     failed: true,
                 });
+                bad_streak += 1;
+                if bad_streak >= 2 && client.escalate() {
+                    bad_streak = 0;
+                }
                 continue;
             }
             Err(message) => {
@@ -761,6 +783,7 @@ object; reply with only the JSON object as plain text";
                 reason,
                 args,
             }) => {
+                bad_streak = 0;
                 on_event(&AgentEvent::Decided {
                     number,
                     tool: crate::secrets::strip_controls(&name),
@@ -835,6 +858,10 @@ object as described."
                     ),
                     failed: true,
                 });
+                bad_streak += 1;
+                if bad_streak >= 2 && client.escalate() {
+                    bad_streak = 0;
+                }
             }
         }
     }
@@ -1558,5 +1585,51 @@ mod tests {
             "Hey there!\nWhat are we building?"
         );
         assert!(plain_answer_from_error("no body here").is_none());
+    }
+
+    /// A model client that answers badly, with a stronger one behind it, as `FallbackClient` does.
+    struct Weak {
+        escalated: std::sync::atomic::AtomicBool,
+        sent: Mutex<Vec<String>>,
+    }
+    impl ModelClient for Weak {
+        fn provider(&self) -> &str {
+            if self.escalated.load(std::sync::atomic::Ordering::SeqCst) {
+                "strong"
+            } else {
+                "weak"
+            }
+        }
+        fn complete(&self, request: &ChatRequest) -> Result<String, CoreError> {
+            self.sent.lock().unwrap().push(request.user.clone());
+            if self.escalated.load(std::sync::atomic::Ordering::SeqCst) {
+                Ok(FINISH.to_string())
+            } else {
+                Ok("blah blah no json".to_string())
+            }
+        }
+        fn escalate(&self) -> bool {
+            !self
+                .escalated
+                .swap(true, std::sync::atomic::Ordering::SeqCst)
+        }
+    }
+
+    #[test]
+    fn two_unusable_replies_in_a_row_move_to_the_stronger_model_and_say_so() {
+        let d = tempfile::tempdir().unwrap();
+        let client = Weak {
+            escalated: false.into(),
+            sent: Mutex::new(Vec::new()),
+        };
+        let mut changes: Vec<(String, String)> = Vec::new();
+        let outcome = run_agent(d.path(), "go", &client, &fast(), &mut |e| {
+            if let AgentEvent::ProviderChanged { from, to } = e {
+                changes.push((from.clone(), to.clone()));
+            }
+        });
+        assert!(outcome.finished, "{:?}", outcome.note);
+        assert_eq!(changes, vec![("weak".to_string(), "strong".to_string())]);
+        assert_eq!(client.sent.lock().unwrap().len(), 3);
     }
 }
