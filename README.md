@@ -140,6 +140,17 @@ cargo run -p triple-m-cli -- rules-review --root path/to/repo
 - Each finding names the rule and quotes the offending line. The model's line numbers are often off by one or two, so trust the quoted line. A model can also be wrong, so read each finding before acting on it.
 - It is a separate review from the agent that wrote the code, using the same provider settings as `review`.
 
+## Interactive screen
+
+Run `triple-m` with no command (or `triple-m chat --root path/to/project`) to open a coloured, interactive screen. Type a goal in plain words and watch the agent work, step by step. The agent is the same one as the `agent` command, with the same limits and the same snapshot before the first change.
+
+- It starts in **asks before changes** mode: each change is shown, and you press one key: `y` yes, `n` no, `a` yes to all from now on.
+- `/auto` switches to **autonomous** mode after you type `yes` once. `/read` makes it look only. `/ask` goes back to asking.
+- `/steps N`, `/snapshots`, `/restore ID` (add `yes` to apply), `/help`, `/quit`.
+- `/color cyan|blue|violet|green|amber` changes the accent colour. Set `TRIPLE_M_COLOR` in `.env` to keep one. Set `NO_COLOR=1` for no colour.
+- Each goal is a separate run: it does not remember the previous goal.
+- Without a keyboard (for example when piped), changes are refused unless the mode is autonomous.
+
 ## Run the agent
 
 `agent` is an autonomous AI agent. You give it a goal, and a model decides for itself, step by step, which tool to use next, reads what comes back, and writes a report.
