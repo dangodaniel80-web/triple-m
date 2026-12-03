@@ -369,10 +369,35 @@ impl FallbackClient {
         &self,
         run: impl Fn(&dyn ModelClient) -> Result<String, CoreError>,
     ) -> Result<String, CoreError> {
+        use std::sync::atomic::Ordering;
         match run(self.current()) {
             Ok(reply) => Ok(reply),
             Err(err) => {
-                // Only a local failure moves to the cloud. A cloud failure is reported as it is.
+                if self.cloud.is_none() {
+                    return Err(err);
+                }
+                // A rate limit on one free model is not a reason to stay on it: try the other
+                // one, which has its own limit. Each model is tried once per call, and the
+                // one that answered stays current.
+                let limited = err.to_string().contains("limit was reached");
+                if limited {
+                    self.on_cloud.fetch_xor(true, Ordering::SeqCst);
+                    return match run(self.current()) {
+                        Ok(reply) => Ok(reply),
+                        Err(second) => {
+                            // Both are limited. Go back to the first model, and report the
+                            // limit that clears sooner: a per-minute limit is worth waiting
+                            // for, a daily one is not.
+                            self.on_cloud.fetch_xor(true, Ordering::SeqCst);
+                            let daily = |e: &CoreError| e.to_string().contains("(TPD)");
+                            Err(if daily(&err) && !daily(&second) {
+                                second
+                            } else {
+                                err
+                            })
+                        }
+                    };
+                }
                 if self.escalate() {
                     run(self.current())
                 } else {
@@ -757,5 +782,44 @@ mod tests {
             .err()
             .unwrap();
         assert!(err.to_string().contains("high, balanced or low"), "{err}");
+    }
+
+    struct Fixed(&'static str, Result<&'static str, &'static str>);
+
+    impl ModelClient for Fixed {
+        fn provider(&self) -> &str {
+            self.0
+        }
+        fn complete(&self, _: &ChatRequest) -> Result<String, CoreError> {
+            self.1.map(str::to_string).map_err(|m| CoreError::Model {
+                provider: self.0.to_string(),
+                message: m.to_string(),
+            })
+        }
+    }
+
+    fn ask() -> ChatRequest {
+        ChatRequest {
+            system: "s".into(),
+            user: "u".into(),
+        }
+    }
+
+    #[test]
+    fn a_rate_limited_model_hands_over_to_the_other_free_model() {
+        let both = FallbackClient::new(
+            Box::new(Fixed("a", Err("Groq's free tier limit was reached."))),
+            Some(Box::new(Fixed("b", Ok("fine")))),
+        );
+        assert_eq!(both.complete(&ask()).unwrap(), "fine");
+        assert_eq!(both.provider(), "b");
+        let neither = FallbackClient::new(
+            Box::new(Fixed("a", Err("Groq's free tier limit was reached."))),
+            Some(Box::new(Fixed(
+                "b",
+                Err("Groq's free tier limit was reached."),
+            ))),
+        );
+        assert!(neither.complete(&ask()).is_err());
     }
 }
