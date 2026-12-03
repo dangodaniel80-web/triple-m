@@ -18,6 +18,22 @@ cargo test --workspace
 
 On Windows, use the same commands in PowerShell or Command Prompt.
 
+## Run it on Windows without Rust
+
+You can download a ready-made `triple-m.exe` instead of building it.
+
+1. On GitHub, open the repository's **Actions** tab and choose **windows-build**.
+2. Click **Run workflow**. When the run finishes (a few minutes), open it and download **triple-m-windows** from the Artifacts list. It is a zip with `triple-m.exe` inside.
+3. Unzip it into a folder. Put your `.env` file in that same folder, because the program reads `.env` from the folder you run it in.
+4. In PowerShell, go to that folder and run it:
+
+```bash
+.\triple-m.exe list
+.\triple-m.exe review --root C:\path\to\your-project
+```
+
+The download is built by GitHub from this repository's code. It is not signed, so Windows may show a warning the first time you run it.
+
 ## Check dependencies
 
 `check-deps` reads a dependency file and checks each name against its public registry: crates.io (`Cargo.toml`), npm (`package.json`) or PyPI (`requirements.txt`). It reports names that do not exist, and names first published within 30 days.
