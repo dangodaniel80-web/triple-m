@@ -7,6 +7,7 @@ pub mod checks;
 pub mod deps;
 pub mod error;
 pub mod registry;
+pub mod rules;
 pub mod runner;
 pub mod snapshot;
 
@@ -19,6 +20,7 @@ pub use checks::{CheckResult, CheckSpec, CheckStatus};
 pub use deps::{check_dependencies, Ecosystem, Outcome};
 pub use error::CoreError;
 pub use registry::Registry;
+pub use rules::{Rule, Violation};
 pub use runner::{run_with_timeout, DEFAULT_TIMEOUT};
 pub use snapshot::{Manifest, RestorePlan};
 
