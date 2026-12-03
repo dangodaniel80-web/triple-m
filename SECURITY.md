@@ -7,10 +7,9 @@ Triple M is being rebuilt from an instructions-only skill into a program that ru
 ## Repo protections
 
 - **Automatic check on every push and pull request** (`.github/workflows/check.yml`, using `tools/check_skill.py`). It fails if:
-  - the repo holds anything outside a fixed list of top-level files and folders, or the plugin folder holds anything but its two manifests. This keeps out files a Claude Code plugin could run or load, such as `hooks/`, `.mcp.json` and `commands/`.
-  - the plugin manifests contain a setting outside a fixed list (such as `hooks` or `mcpServers`), or point the plugin anywhere but this repo
+  - the repo holds anything outside a fixed list of top-level files and folders. This keeps out files a Claude Code plugin could run or load, such as a `.claude-plugin/` folder, `hooks/`, `.mcp.json` and `commands/`. Triple M is a program, not a plugin.
   - any text file contains invisible formatting characters or variation selectors
-  - any text file contains something that looks like one of 8 common credential formats
+  - any text file contains something that looks like one of 9 common credential formats, including Groq keys
   - the root `LICENSE` file is missing
 - **The check doesn't block anything by itself.** It marks a change as failing. Branch protection (step 1 of the checklist) is what stops a failing change from reaching `main`.
 - **Locked-down automation.** The check runs with a read-only token.
