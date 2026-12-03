@@ -14,24 +14,13 @@ sys.path.insert(0, str(Path(__file__).resolve().parent))
 
 import check_skill  # noqa: E402
 
-VALID_SKILL = """---
-name: triple-m
-description: Researches a question and gives one clear recommendation.
----
-# Triple M
-
-Body line one.
-"""
+VALID_SKILL = "Body line one.\n"
 
 
 class CheckSkillTests(unittest.TestCase):
     def setUp(self):
         self._tmp = tempfile.TemporaryDirectory()
         self.root = Path(self._tmp.name)
-        self.skill_dir = self.root / "skills" / "triple-m"
-        self.skill_dir.mkdir(parents=True)
-        self.skill_md = self.skill_dir / "SKILL.md"
-        self.skill_md.write_text(VALID_SKILL, encoding="utf-8")
         (self.root / "README.md").write_text("# Readme\nline two\n", encoding="utf-8")
         self.plugin_dir = self.root / ".claude-plugin"
         self.plugin_dir.mkdir()
@@ -57,7 +46,8 @@ class CheckSkillTests(unittest.TestCase):
         return [p for p in check_skill.check_repo(self.root) if p.rule == rule]
 
     def write_skill(self, text):
-        self.skill_md.write_text(text, encoding="utf-8")
+        # Text checks run on every file; README.md is the simplest place to put test text.
+        (self.root / "README.md").write_text(text, encoding="utf-8")
 
     # --- valid baseline ---
 

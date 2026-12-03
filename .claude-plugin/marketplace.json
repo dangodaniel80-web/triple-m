@@ -1,7 +1,7 @@
 {
   "$schema": "https://json.schemastore.org/claude-code-marketplace.json",
   "name": "triple-m",
-  "description": "The Triple M skill: research any question and get one clear, sourced recommendation, with what's uncertain said out loud.",
+  "description": "Triple M: an AI agent that finds everyday problems people have with AI and solves them. Being rebuilt; not usable yet.",
   "owner": {
     "name": "dangodaniel80-web",
     "url": "https://github.com/dangodaniel80-web"
@@ -10,7 +10,7 @@
     {
       "name": "triple-m",
       "source": "./",
-      "description": "Research any question and get one clear, sourced recommendation, with what's uncertain said out loud.",
+      "description": "Triple M: an AI agent that finds everyday problems people have with AI and solves them. Being rebuilt; not usable yet.",
       "category": "productivity"
     }
   ]
