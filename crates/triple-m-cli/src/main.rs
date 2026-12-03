@@ -5,6 +5,7 @@ use std::path::{Path, PathBuf};
 use anyhow::{bail, Context, Result};
 use chrono::Utc;
 use clap::{Parser, Subcommand};
+use triple_m_core::checks::{self, CheckStatus, CHECKS_FILE, DEFAULT_CHECK_TIMEOUT};
 use triple_m_core::deps::{self, HttpRegistry, RECENT_DAYS};
 use triple_m_core::snapshot::{self, DEFAULT_LIMIT_BYTES};
 use triple_m_core::{builtin_registry, check_dependencies, Backlog, Outcome};
@@ -39,6 +40,13 @@ enum Command {
         root: PathBuf,
     },
 
+    /// Run the checks listed in checks.toml, in order. Exits 1 if any check does not pass.
+    Checks {
+        /// Project folder that holds checks.toml.
+        #[arg(long, default_value = ".")]
+        root: PathBuf,
+    },
+
     /// Check each dependency in a file against its public registry. Exits 1 on a missing,
     /// invalid or unverifiable name. A name first published within 30 days is a warning only.
     #[command(name = "check-deps")]
@@ -69,6 +77,7 @@ fn main() -> Result<()> {
         Command::Snapshots { root } => show_snapshots(&root),
         Command::Restore { id, root, yes } => restore(&root, &id, yes),
         Command::CheckDeps { file } => check_deps(&file),
+        Command::Checks { root } => run_checks(&root),
     }
 }
 
@@ -230,6 +239,60 @@ fn check_deps(file: &Path) -> Result<()> {
             "{failures} dependenc{} failed the check",
             if failures == 1 { "y" } else { "ies" }
         );
+    }
+    Ok(())
+}
+
+fn run_checks(root: &Path) -> Result<()> {
+    let path = root.join(CHECKS_FILE);
+    let text = std::fs::read_to_string(&path)
+        .with_context(|| format!("no {CHECKS_FILE} in {}", root.display()))?;
+    let specs = checks::parse_checks(&text)?;
+    if specs.is_empty() {
+        bail!("{CHECKS_FILE} lists no checks");
+    }
+    println!("Running {} check(s) from {}.", specs.len(), path.display());
+    println!("These are commands from your project. They can change files in it.");
+    println!(
+        "Each command runs without a shell, and stops after {} minutes.",
+        DEFAULT_CHECK_TIMEOUT.as_secs() / 60
+    );
+    println!();
+
+    let mut failed = 0usize;
+    for spec in &specs {
+        println!("== {} : {}", spec.name, spec.command.join(" "));
+        let result = checks::run_check(spec, root, DEFAULT_CHECK_TIMEOUT);
+        match &result.status {
+            CheckStatus::Passed => println!("   PASSED"),
+            CheckStatus::Failed(code) => {
+                failed += 1;
+                let code = code.map_or("signal".to_string(), |c| format!("exit code {c}"));
+                println!("   FAILED ({code})");
+            }
+            CheckStatus::TimedOut => {
+                failed += 1;
+                println!("   TIMED OUT");
+            }
+            CheckStatus::NotRunnable(message) => {
+                failed += 1;
+                println!("   NOT RUN: {message}");
+            }
+        }
+        if !result.status.is_pass() {
+            for line in &result.tail {
+                println!("   | {line}");
+            }
+        }
+        println!();
+    }
+
+    println!(
+        "Summary: {} passed, {failed} did not pass.",
+        specs.len() - failed
+    );
+    if failed > 0 {
+        bail!("{failed} check(s) did not pass");
     }
     Ok(())
 }
