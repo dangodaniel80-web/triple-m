@@ -34,15 +34,16 @@ You can download a ready-made `triple-m.exe` instead of building it.
 
 The download is built by GitHub from this repository's code. It is not signed, so Windows may show a warning the first time you run it.
 
-## Local first, cloud only if you choose
+## Free models
 
-triple-m runs on your own computer by default (Ollama, free). It picks the largest model you have installed. Set `TRIPLE_M_PROVIDER=auto` to use that local model first and fall back to a free cloud model (`TRIPLE_M_CLOUD=groq` or `gemini`) only when the local one keeps giving unusable answers. The screen tells you when it switches.
+triple-m is free to run and uses free cloud models only. Nothing is paid, and there is no local model server to install.
 
-To be sure nothing leaves your computer, turn on local-only mode: `triple-m --local-only ...`, `TRIPLE_M_LOCAL_ONLY=1`, or `/local` in the interactive screen (`/cloud` turns it off). In this mode cloud models are refused, package-registry lookups (`check-deps`) are refused, and install commands that fetch from the internet are refused. Limit: a program the agent runs on your say-so can still use the network itself.
+- **Groq (free tier), the default.** Create a free key yourself at https://console.groq.com and put `GROQ_API_KEY` in `.env`. The default model is `qwen/qwen3.8-27b`. It is on Groq's own model list, and it followed this program's edit instructions in testing. `openai/gpt-oss-120b` is a second strong free model with its own daily limit.
+- **Gemini (free tier).** Set `GEMINI_API_KEY` and `GEMINI_MODEL` (copy a current name from Google AI Studio). Not verified here, because Google's site was not reachable from my build environment.
+- **`TRIPLE_M_PROVIDER=auto` (the default).** Uses Groq first. If it is rate-limited or keeps giving unusable replies, a second free model takes over (Gemini if you set it up, otherwise the second Groq model), and the screen tells you.
+- **Offline mode.** `triple-m --local-only ...` or `TRIPLE_M_LOCAL_ONLY=1` uses no model and asks no package registry, so triple-m itself sends nothing out. Only the offline checks work (`rules`, `snapshot`, `restore`, `checks`). A program the agent runs on your say-so can still use the network.
 
-I could not test a real Ollama install in my build environment (it blocks ollama.com). The local path is tested against a stand-in local server, so please try it on your machine and report problems.
-
-triple-m checks, reviews and explains changes and keeps safety snapshots. It is not a code generator.
+triple-m is an agent that checks, reviews, explains and edits a project and keeps safety snapshots. It is not a code generator.
 
 ## Check dependencies
 
@@ -128,12 +129,11 @@ cargo run -p triple-m-cli -- run dependency-check=Cargo.toml rules-check=path/to
 cargo run -p triple-m-cli -- review --root path/to/repo
 ```
 
-- **Free only.** Three providers are allowed:
-  - `groq` (cloud, free tier): set `TRIPLE_M_PROVIDER=groq` and `GROQ_API_KEY`. Create the key yourself at https://console.groq.com. The diff is sent to Groq, so check its data policy before reviewing private code. Set `GROQ_MODEL` to change the model (default `openai/gpt-oss-120b`, the strongest model Groq listed for this key when checked; `openai/gpt-oss-20b` is lighter and has its own, separate daily limit).
+- **Free only.** Two providers are allowed:
+  - `groq` (cloud, free tier): set `TRIPLE_M_PROVIDER=groq` and `GROQ_API_KEY`. Create the key yourself at https://console.groq.com. The diff is sent to Groq, so check its data policy before reviewing private code. Set `GROQ_MODEL` to change the model (default `qwen/qwen3.8-27b`).
   - `gemini` (cloud, free tier): set `TRIPLE_M_PROVIDER=gemini`, `GEMINI_API_KEY` (create it yourself in Google AI Studio) and `GEMINI_MODEL`. There is no built-in default model, because Google renames them: copy a current name from AI Studio. It uses Google's [OpenAI-compatible endpoint](https://ai.google.dev/gemini-api/docs/openai). Your code is sent to Google, so check its data policy. The free-tier limits and model names were not checked when this was written, so confirm them in AI Studio.
-  - `ollama` (on your machine, the default): install it from https://ollama.com, then run `ollama pull llama3.2`. Set `OLLAMA_MODEL` to use another model.
   - Anthropic is disabled in this build because it is paid.
-- Credentials are removed from the diff before it is sent. The diff is capped at 200 KB for Ollama and 12 KB for Groq, because Groq's free tier allows only about 8,000 tokens a minute. A cut diff is reported.
+- Credentials are removed from the diff before it is sent. The diff is capped at 12 KB, because Groq's free tier allows only about 8,000 tokens a minute. A cut diff is reported.
 - The command says which provider receives the diff before it runs.
 - Settings can go in a `.env` file in the folder you run the command from. Copy `.env.example` to start.
 
@@ -223,7 +223,7 @@ cargo run -p triple-m-cli -- explain --root path/to/repo
 
 - The list of files, with added and removed line counts, is counted by triple-m itself, not by the model.
 - A model writes the rest: what the change does, up to five things to check first (each quotes the exact line), and what it could not judge. Line numbers it gives can be off by one or two, so trust the quoted line.
-- Whole files are sent in order up to the provider's size limit (12 KB for Groq, 200 KB for Ollama). The report says, for each file, whether the model saw all of it, part of it, or none of it.
+- Whole files are sent in order up to the provider's size limit (12 KB). The report says, for each file, whether the model saw all of it, part of it, or none of it.
 - Credentials are removed before sending.
 - New files that are not yet added to git (`git add`) are not part of the change. They are listed by name, and their contents are never read.
 - With no change, nothing is sent.
