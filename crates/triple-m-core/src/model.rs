@@ -286,6 +286,28 @@ fn post(
     Ok((status, text))
 }
 
+/// Checks a Groq key by asking Groq for its model list, which uses none of the free token
+/// allowance. Returns a plain sentence on failure. The key is only sent to Groq.
+pub fn check_groq_key(key: &str) -> Result<(), String> {
+    let url = "https://api.groq.com/openai/v1/models";
+    let client = agent(url).map_err(|e| e.to_string())?;
+    let response = client
+        .get(url)
+        .header("Authorization", &format!("Bearer {key}"))
+        .call()
+        .map_err(|e| format!("could not reach Groq: {e}"))?;
+    match response.status().as_u16() {
+        200 => Ok(()),
+        401 | 403 => Err(
+            "Groq did not accept this key. Copy it again from https://console.groq.com."
+                .to_string(),
+        ),
+        other => Err(format!(
+            "Groq answered with HTTP {other}, so the key could not be checked."
+        )),
+    }
+}
+
 /// Some Groq models answer in their own function-call format even when no functions were offered.
 /// Groq then refuses the reply with a `tool_use_failed` error, but the error holds what the model
 /// wrote. This reads that call back as a plain JSON reply: `{"name": "x", "arguments": {...}}`
