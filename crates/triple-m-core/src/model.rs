@@ -267,19 +267,12 @@ mod tests {
     }
 
     #[test]
-    fn anthropic_needs_a_key_and_refuses_an_empty_one() {
-        let missing = client_from_settings(settings_from(HashMap::from([(
-            "TRIPLE_M_PROVIDER",
-            "anthropic",
-        )])));
-        assert!(
-            matches!(missing, Err(CoreError::Setting(ref m)) if m.contains("ANTHROPIC_API_KEY"))
-        );
-        let empty = client_from_settings(settings_from(HashMap::from([
+    fn anthropic_is_refused_even_with_a_key() {
+        let refused = client_from_settings(settings_from(HashMap::from([
             ("TRIPLE_M_PROVIDER", "anthropic"),
-            ("ANTHROPIC_API_KEY", "  "),
+            ("ANTHROPIC_API_KEY", "some-key"),
         ])));
-        assert!(empty.is_err());
+        assert!(matches!(refused, Err(CoreError::Setting(ref m)) if m.contains("disabled")));
     }
 
     #[test]
