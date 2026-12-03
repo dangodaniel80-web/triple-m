@@ -118,8 +118,9 @@ cargo run -p triple-m-cli -- run dependency-check=Cargo.toml rules-check=path/to
 cargo run -p triple-m-cli -- review --root path/to/repo
 ```
 
-- **Free only.** Two providers are allowed:
+- **Free only.** Three providers are allowed:
   - `groq` (cloud, free tier): set `TRIPLE_M_PROVIDER=groq` and `GROQ_API_KEY`. Create the key yourself at https://console.groq.com. The diff is sent to Groq, so check its data policy before reviewing private code. Set `GROQ_MODEL` to change the model (default `openai/gpt-oss-20b`).
+  - `gemini` (cloud, free tier): set `TRIPLE_M_PROVIDER=gemini`, `GEMINI_API_KEY` (create it yourself in Google AI Studio) and `GEMINI_MODEL`. There is no built-in default model, because Google renames them: copy a current name from AI Studio. It uses Google's [OpenAI-compatible endpoint](https://ai.google.dev/gemini-api/docs/openai). Your code is sent to Google, so check its data policy. The free-tier limits and model names were not checked when this was written, so confirm them in AI Studio.
   - `ollama` (on your machine, the default): install it from https://ollama.com, then run `ollama pull llama3.2`. Set `OLLAMA_MODEL` to use another model.
   - Anthropic is disabled in this build because it is paid.
 - Credentials are removed from the diff before it is sent. The diff is capped at 200 KB for Ollama and 12 KB for Groq, because Groq's free tier allows only about 8,000 tokens a minute. A cut diff is reported.
@@ -140,12 +141,29 @@ cargo run -p triple-m-cli -- rules-review --root path/to/repo
 - Each finding names the rule and quotes the offending line. The model's line numbers are often off by one or two, so trust the quoted line. A model can also be wrong, so read each finding before acting on it.
 - It is a separate review from the agent that wrote the code, using the same provider settings as `review`.
 
+## Use triple-m from Claude Code and other AI tools (MCP)
+
+`triple-m mcp --root path/to/project` runs triple-m as an MCP server on standard input and output, so tools that speak MCP can call it. It is started by the tool, not typed into.
+
+```bash
+# Claude Code (run from your project folder; the model settings go in with -e):
+claude mcp add triple-m -e TRIPLE_M_PROVIDER=groq -e GROQ_API_KEY=your-key -- triple-m mcp --root .
+```
+
+Other tools that take an MCP server entry use the same command: `triple-m` with the arguments `mcp --root <folder>`. Use the full path to `triple-m.exe` on Windows.
+
+- Tools offered: `snapshot`, `list_snapshots`, `restore_preview`, `check_rules`, `check_dependencies`, `review_change`, `explain_change`, `check_written_rules` and `investigate` (the read-only agent).
+- It never edits or deletes project files and never runs project commands. It writes only snapshots, in `.triple-m/snapshots`. A restore is a preview only: you apply it yourself with `triple-m restore`.
+- The caller cannot pick another folder: it works on the one `--root` given at start.
+- Tools that use a model send the uncommitted change to the model you configured, with credentials removed. Results have credentials removed too.
+- Standard output carries only protocol messages. Logs go to standard error.
+
 ## Interactive screen
 
 Run `triple-m` with no command (or `triple-m chat --root path/to/project`) to open a coloured, interactive screen. Type a goal in plain words and watch the agent work, step by step. The agent is the same one as the `agent` command, with the same limits and the same snapshot before the first change.
 
-- It starts in **asks before changes** mode: each change is shown, and you press one key: `y` yes, `n` no, `a` yes to all from now on.
-- `/auto` switches to **autonomous** mode after you type `yes` once. `/read` makes it look only. `/ask` goes back to asking.
+- You can just talk to it. Greetings, questions and chat get a direct answer in a few words, and it remembers the last few messages. When you ask for a job, it does the work with its tools. It shows no model brand on screen; `/model` tells you which provider is answering and that your code goes there.
+- It starts in **autonomous** mode: it changes things without asking, and takes a snapshot first. `/ask` makes it show each change and wait for one key: `y` yes, `n` no, `a` yes to all from now on. `/read` makes it look only. `/auto` goes back to autonomous. Set `TRIPLE_M_MODE=ask` (or `read`) in `.env` to start in another mode.
 - `/steps N`, `/snapshots`, `/restore ID` (add `yes` to apply), `/help`, `/quit`.
 - `/color cyan|blue|violet|green|amber` changes the accent colour. Set `TRIPLE_M_COLOR` in `.env` to keep one. Set `NO_COLOR=1` for no colour.
 - Each goal is a separate run: it does not remember the previous goal.
@@ -162,22 +180,21 @@ cargo run -p triple-m-cli -- agent --root path/to/repo --goal "Check whether the
 
 Read-only, it can use these tools, and only these: `changed_files`, `read_diff`, `read_rules`, `rules_check`, `dependency_check`, and three that hand a job to another model call: `review_change`, `explain_change` and `check_written_rules` (the same jobs as the `review`, `explain` and `rules-review` commands, each one model call that sends the change to the model, credentials removed). The model chooses which, in what order, and when to stop. It prints each step as it happens.
 
-**By default it can only read.** To let it act, add one of two flags:
+**By default it is autonomous:** it edits, deletes, runs commands and installs without asking. To change that:
 
 ```bash
-# Asks you before every change (y = yes, n = no, a = yes to all from now on):
-cargo run -p triple-m-cli -- agent --root path/to/repo --allow-changes --goal "Fix the failing test"
-# Never asks. You type "yes" once at the start:
-cargo run -p triple-m-cli -- agent --root path/to/repo --autonomous --goal "Fix the failing test and run it"
+cargo run -p triple-m-cli -- agent --root path/to/repo --goal "Fix the failing test"             # autonomous (default)
+cargo run -p triple-m-cli -- agent --root path/to/repo --ask --goal "Fix the failing test"       # asks before each change (y = yes, n = no, a = yes to all)
+cargo run -p triple-m-cli -- agent --root path/to/repo --read-only                               # looks only
 ```
 
-With a flag, it gets these extra tools: `list_files`, `read_file`, `write_file`, `replace_text`, `delete_path` and `run_command`. Installing is done with `run_command`, for example `cargo add serde` or `npm install left-pad`.
+In the default and `--ask` modes it gets these extra tools: `list_files`, `read_file`, `write_file`, `replace_text`, `delete_path` and `run_command`. Installing is done with `run_command`, for example `cargo add serde` or `npm install left-pad`.
 
-- **A snapshot is taken before the first change**, in both modes. The run ends by printing how to go back (`restore <id> --yes`). Restore puts old files back. It does not delete files the agent created, and `.env`, `.git` and `target/` are not in snapshots.
-- **Not a sandbox.** A command runs with your own permissions, with no shell, in the project folder, for at most 2 minutes. A program can do more than a snapshot can undo, such as change files outside the project. Use `--autonomous` only on a project you can afford to lose or have in git.
+- **A snapshot is taken before the first change**, in both change modes. The run ends by printing how to go back (`restore <id> --yes`). Restore puts old files back. It does not delete files the agent created, and `.env`, `.git` and `target/` are not in snapshots.
+- **Not a sandbox.** A command runs with your own permissions, with no shell, in the project folder, for at most 2 minutes. A program can do more than a snapshot can undo, such as change files outside the project. Because it is autonomous by default, use it on a project you can afford to lose or have in git.
 - **Refused in code, whatever the model says:** paths outside the project, `..`, symbolic links, `.git`, `.triple-m`, `.env` files and key files (`.pem`, `.key`, `id_rsa` and similar); a list of programs that can wipe a disk or take over the machine (`sudo`, `format`, `dd`, `shutdown`), delete outside the snapshot (`rm`, `del`), send files out (`curl`, `wget`, `ssh`, `scp`), or run unchecked text (`sh`, `bash`, `cmd`, `powershell`); and `git push`, `git clean`, `git reset --hard`. The list is a guard against mistakes. It is not complete, and a program such as `python` could still do these things.
 - Commands start without any environment variable whose name contains KEY, TOKEN, SECRET or PASSWORD, so they do not inherit your API keys.
-- File contents it reads and the output of its commands are sent to the model, with credentials removed first. Text in a file can try to give the model orders. In `--autonomous` mode that is a real risk, so do not point it at code you do not trust.
+- File contents it reads and the output of its commands are sent to the model, with credentials removed first. Text in a file can try to give the model orders. In autonomous mode that is a real risk, so do not point it at code you do not trust.
 - It stops after `--max-steps` steps (default 12, at most 25).
 
 - Limits are enforced in code, not left to the model: at most 8 steps and 10 model calls per run, a fixed tool list, and each tool checks its own input. `read_diff` serves only files in the change. `dependency_check` takes only `Cargo.toml`, `package.json` or `requirements.txt` inside the project, and does not follow links.

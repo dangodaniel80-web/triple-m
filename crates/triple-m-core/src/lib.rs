@@ -10,6 +10,7 @@ pub mod checks;
 pub mod deps;
 pub mod error;
 pub mod explain;
+pub mod mcp;
 pub mod model;
 pub mod orchestrator;
 pub mod registry;
