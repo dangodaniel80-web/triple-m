@@ -1,0 +1,18 @@
+[package]
+name = "triple-m-cli"
+description = "Command-line program for triple-m."
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+repository.workspace = true
+
+[[bin]]
+name = "triple-m"
+path = "src/main.rs"
+
+[dependencies]
+anyhow = "1.0.105"
+clap = { version = "4.6.10", features = ["derive"] }
+tracing = "0.1.44"
+tracing-subscriber = { version = "0.3.23", features = ["env-filter"] }
+triple-m-core = { version = "0.1.0", path = "../triple-m-core" }
