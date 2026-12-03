@@ -76,7 +76,7 @@ fn logo_rows() -> [String; 3] {
     [paint(rows[0]), paint(rows[1]), paint(rows[2])]
 }
 
-fn banner(root: &Path, mode: Mode, steps: usize) {
+fn banner(root: &Path, mode: Mode, steps: usize, local_only: bool) {
     let logo = logo_rows();
     println!();
     println!("  {}   {}", logo[0], "triple-m".bold());
@@ -90,6 +90,14 @@ fn banner(root: &Path, mode: Mode, steps: usize) {
     println!("  project  {}", root.display());
     println!("  mode     {}", mode.label());
     println!("  steps    up to {steps} per goal");
+    if local_only {
+        println!(
+            "  privacy  {}",
+            "LOCAL ONLY: no cloud model is used".green().bold()
+        );
+    } else {
+        println!("  privacy  your configured model may be in the cloud (/model, /local)");
+    }
     println!();
     println!(
         "  Say hi, ask a question, or give it a job like {}.",
@@ -204,6 +212,12 @@ fn show_event(event: &AgentEvent) {
             println!(
                 "    {}",
                 format!("waiting {seconds}s for the free tier's limit to reset...").dark_grey()
+            );
+        }
+        AgentEvent::ProviderChanged { from, to } => {
+            println!(
+                "    {} model changed from {from} to {to}. From here your code goes to {to}.",
+                "↑".yellow().bold()
             );
         }
         AgentEvent::Snapshotted { id } => {
@@ -386,7 +400,7 @@ pub fn run(root: PathBuf) -> Result<()> {
             THEME.store(i, Ordering::Relaxed);
         }
     }
-    let client = client_from_settings(|key| std::env::var(key).ok())?;
+    let mut client = client_from_settings(|key| std::env::var(key).ok())?;
     let provider = client.provider().to_string();
     let mut mode = match std::env::var("TRIPLE_M_MODE").as_deref() {
         Ok("ask") => Mode::Ask,
@@ -395,7 +409,7 @@ pub fn run(root: PathBuf) -> Result<()> {
     };
     let mut steps = 12usize;
     let mut history: Vec<(String, String)> = Vec::new();
-    banner(&root, mode, steps);
+    banner(&root, mode, steps, triple_m_core::model::local_only());
     if provider == "groq" || provider == "gemini" {
         println!(
             "  {}",
@@ -438,10 +452,39 @@ pub fn run(root: PathBuf) -> Result<()> {
                 "quit" | "exit" | "q" => break,
                 "help" | "?" => help(),
                 "model" => {
-                    println!("  Provider: {provider}");
-                    println!(
-                        "  Your messages, the files it reads and the results of its commands are sent to this provider, with credentials removed first. Change it with TRIPLE_M_PROVIDER in .env (ollama keeps everything on your computer)."
-                    );
+                    println!("  Provider now answering: {}", client.provider());
+                    if triple_m_core::model::local_only() {
+                        println!(
+                            "  Local-only is ON: no cloud model is used and no package registry is asked. Programs you let the agent run can still use the network on their own, but downloads such as npm install are refused."
+                        );
+                    } else {
+                        println!(
+                            "  Your messages, the files it reads and the results of its commands are sent to this provider, with credentials removed first. With TRIPLE_M_PROVIDER=auto a local model is tried first and a cloud model takes over only if it struggles. Type /local to forbid any cloud model."
+                        );
+                    }
+                }
+                "local" | "cloud" => {
+                    let on = command.trim() == "local";
+                    std::env::set_var("TRIPLE_M_LOCAL_ONLY", if on { "1" } else { "0" });
+                    match client_from_settings(|key| std::env::var(key).ok()) {
+                        Ok(new_client) => {
+                            client = new_client;
+                            if on {
+                                println!(
+                                    "  {} no cloud model will be used. Model: {}",
+                                    "LOCAL ONLY on:".green().bold(),
+                                    client.provider()
+                                );
+                            } else {
+                                println!("  local-only is off. Model: {}", client.provider());
+                            }
+                        }
+                        Err(e) => {
+                            // Keep the old model, and keep the switch where it was.
+                            std::env::set_var("TRIPLE_M_LOCAL_ONLY", if on { "0" } else { "1" });
+                            println!("  {} {e}", "could not switch:".red());
+                        }
+                    }
                 }
                 "read" => {
                     mode = Mode::Read;
