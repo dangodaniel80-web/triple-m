@@ -45,6 +45,24 @@ pub enum CoreError {
     #[error("no snapshot with id '{0}'")]
     SnapshotNotFound(String),
 
+    #[error(
+        "cannot check '{0}': only Cargo.toml, package.json and requirements.txt are supported"
+    )]
+    UnsupportedFile(String),
+
+    #[error("could not read {file} as a dependency file: {message}")]
+    InvalidManifest { file: String, message: String },
+
+    #[error("could not read the certificate file {path}: {message}")]
+    CertificateFile { path: String, message: String },
+
+    #[error("could not reach the {registry} registry for '{name}': {message}")]
+    Registry {
+        registry: String,
+        name: String,
+        message: String,
+    },
+
     #[error("snapshot is damaged or unsafe at '{0}'; nothing was restored")]
     SnapshotCorrupt(String),
 
