@@ -98,6 +98,25 @@ pub fn parse_checks(text: &str) -> Result<Vec<CheckSpec>, CoreError> {
 
 /// Runs one check in `root` and stops it after `limit`.
 pub fn run_check(spec: &CheckSpec, root: &Path, limit: Duration) -> CheckResult {
+    run_inner(spec, root, limit, false)
+}
+
+/// Like `run_check`, but the command is started without any environment variable whose name
+/// looks like a secret (KEY, TOKEN, SECRET, PASSWORD, ...), so a command chosen by a model does
+/// not inherit your API keys.
+pub fn run_check_scrubbed(spec: &CheckSpec, root: &Path, limit: Duration) -> CheckResult {
+    run_inner(spec, root, limit, true)
+}
+
+/// True for names such as GROQ_API_KEY, GITHUB_TOKEN or DB_PASSWORD.
+pub fn looks_like_secret_name(name: &str) -> bool {
+    let upper = name.to_ascii_uppercase();
+    ["KEY", "TOKEN", "SECRET", "PASSWORD", "PASSWD", "CREDENTIAL"]
+        .iter()
+        .any(|word| upper.contains(word))
+}
+
+fn run_inner(spec: &CheckSpec, root: &Path, limit: Duration, scrub: bool) -> CheckResult {
     let (program, args) = match spec.command.split_first() {
         Some(parts) => parts,
         None => {
@@ -109,14 +128,21 @@ pub fn run_check(spec: &CheckSpec, root: &Path, limit: Duration) -> CheckResult 
         }
     };
     tracing::info!(check = %spec.name, "running check");
-    let mut child = match Command::new(program)
+    let mut command = Command::new(program);
+    command
         .args(args)
         .current_dir(root)
         .stdin(Stdio::null())
         .stdout(Stdio::piped())
-        .stderr(Stdio::piped())
-        .spawn()
-    {
+        .stderr(Stdio::piped());
+    if scrub {
+        for (name, _) in std::env::vars_os() {
+            if name.to_str().is_some_and(looks_like_secret_name) {
+                command.env_remove(&name);
+            }
+        }
+    }
+    let mut child = match command.spawn() {
         Ok(child) => child,
         Err(err) => {
             return CheckResult {
