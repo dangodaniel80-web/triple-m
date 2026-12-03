@@ -20,6 +20,8 @@ pub const DEFAULT_CHECK_TIMEOUT: Duration = Duration::from_secs(600);
 
 /// How many trailing output lines a report keeps.
 pub const TAIL_LINES: usize = 30;
+/// The most output kept from one command, in bytes. Only the end is kept.
+const MAX_CAPTURE_BYTES: usize = 512 * 1024;
 
 /// The file that lists the checks, at the project root.
 pub const CHECKS_FILE: &str = "checks.toml";
@@ -111,9 +113,22 @@ pub fn run_check_scrubbed(spec: &CheckSpec, root: &Path, limit: Duration) -> Che
 /// True for names such as GROQ_API_KEY, GITHUB_TOKEN or DB_PASSWORD.
 pub fn looks_like_secret_name(name: &str) -> bool {
     let upper = name.to_ascii_uppercase();
-    ["KEY", "TOKEN", "SECRET", "PASSWORD", "PASSWD", "CREDENTIAL"]
-        .iter()
-        .any(|word| upper.contains(word))
+    [
+        "KEY",
+        "TOKEN",
+        "SECRET",
+        "PASS",
+        "CREDENTIAL",
+        "AUTH",
+        "PRIVATE",
+        "DATABASE_URL",
+        "CONNECTION_STRING",
+        "DSN",
+        "COOKIE",
+        "SESSION",
+    ]
+    .iter()
+    .any(|word| upper.contains(word))
 }
 
 fn run_inner(spec: &CheckSpec, root: &Path, limit: Duration, scrub: bool) -> CheckResult {
@@ -213,6 +228,15 @@ fn read_all<R: Read + Send + 'static>(mut pipe: R) -> Arc<Mutex<String>> {
                 Ok(read) => {
                     if let Ok(mut text) = writer.lock() {
                         text.push_str(&String::from_utf8_lossy(&chunk[..read]));
+                        // Keep only the end of very long output, so a command that prints
+                        // without stopping cannot use up all the memory.
+                        if text.len() > MAX_CAPTURE_BYTES * 2 {
+                            let mut cut = text.len() - MAX_CAPTURE_BYTES;
+                            while !text.is_char_boundary(cut) {
+                                cut += 1;
+                            }
+                            text.drain(..cut);
+                        }
                     }
                 }
             }
@@ -350,5 +374,35 @@ mod tests {
             self.command = command;
             self
         }
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn very_long_output_is_cut_to_its_end() {
+        let dir = tempfile::tempdir().unwrap();
+        let spec = CheckSpec {
+            name: "lots".into(),
+            command: vec!["seq".into(), "1".into(), "3000000".into()],
+        };
+        let result = run_check(&spec, dir.path(), Duration::from_secs(60));
+        assert!(result.status.is_pass());
+        assert_eq!(result.tail.last().map(String::as_str), Some("3000000"));
+    }
+
+    #[test]
+    fn names_that_look_like_secrets_are_recognised() {
+        for name in [
+            "GROQ_API_KEY",
+            "github_token",
+            "DB_PASSWORD",
+            "AWS_SESSION_TOKEN",
+            "DATABASE_URL",
+            "GOOGLE_APPLICATION_CREDENTIALS",
+            "NPM_CONFIG_AUTH",
+        ] {
+            assert!(looks_like_secret_name(name), "{name}");
+        }
+        assert!(!looks_like_secret_name("PATH"));
+        assert!(!looks_like_secret_name("HOME"));
     }
 }

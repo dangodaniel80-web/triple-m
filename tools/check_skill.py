@@ -49,6 +49,12 @@ SECRET_PATTERNS = (
     ("Groq API key", re.compile(r"gsk_[A-Za-z0-9]{20,}")),
     ("Slack token", re.compile(r"xox[baprs]-[A-Za-z0-9-]{10,}")),
     ("private key", re.compile(r"-----BEGIN [A-Z ]*PRIVATE KEY-----")),
+    ("OpenAI project key", re.compile(r"sk-proj-[A-Za-z0-9_\-]{20,}")),
+    ("Stripe key", re.compile(r"(?:sk|rk)_(?:live|test)_[A-Za-z0-9]{16,}")),
+    ("GitLab token", re.compile(r"glpat-[A-Za-z0-9_\-]{20,}")),
+    ("npm token", re.compile(r"npm_[A-Za-z0-9]{36}")),
+    ("Google OAuth token", re.compile(r"ya29\.[A-Za-z0-9_\-]{20,}")),
+    ("JSON web token", re.compile(r"eyJ[A-Za-z0-9_\-]{10,}\.eyJ[A-Za-z0-9_\-]{10,}\.[A-Za-z0-9_\-]{10,}")),
 )
 
 

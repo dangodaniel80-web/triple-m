@@ -133,6 +133,22 @@ pub fn confine(root: &Path, text: &str) -> Result<PathBuf, String> {
         );
     }
     for part in &parts {
+        let name = part.to_string_lossy();
+        // On Windows a colon names a stream of a file (`.env::$DATA` is the secrets file), a
+        // trailing dot or space is dropped (`.env.` is `.env`), and `ENV~1` is a short name for
+        // a long one. Refusing all of them closes those ways around the protected-name check.
+        if name.contains(':')
+            || name.ends_with('.')
+            || name.ends_with(' ')
+            || name
+                .as_bytes()
+                .windows(2)
+                .any(|w| w[0] == b'~' && w[1].is_ascii_digit())
+        {
+            return Err(format!(
+                "'{name}' is not allowed: names with a colon, a trailing dot or space, or a ~number are refused."
+            ));
+        }
         if part.to_str().is_some_and(is_protected_name) {
             return Err(format!(
                 "'{}' is protected (git data, secrets, keys and triple-m's own files) and cannot be read or changed.",
@@ -348,8 +364,13 @@ fn preview(text: &str) -> String {
 }
 
 impl Mutation {
-    /// The exact action in words, for the approval question and the log.
+    /// The exact action in words, for the approval question and the log. Control characters are
+    /// removed, so the text cannot use terminal escapes to hide or change what is being asked.
     pub fn describe(&self) -> String {
+        crate::secrets::strip_controls(&self.describe_raw())
+    }
+
+    fn describe_raw(&self) -> String {
         match self {
             Mutation::Write { path, content } => format!(
                 "WRITE the file {path} ({} bytes). This replaces it if it exists. New content:\n{}",
@@ -383,7 +404,9 @@ impl Mutation {
 fn refused_program(name: &str, args: &[String]) -> Option<&'static str> {
     const WIPE: &[&str] = &[
         "sudo", "su", "doas", "runas", "format", "mkfs", "dd", "diskpart", "shutdown", "reboot",
-        "halt", "poweroff", "shred", "fdisk", "chown", "chmod", "icacls", "takeown",
+        "halt", "poweroff", "shred", "fdisk", "chown", "chmod", "icacls", "takeown", "chroot",
+        "unshare", "nsenter", "regsvr32", "rundll32", "mshta", "msiexec", "schtasks", "crontab",
+        "at", "reg", "sc", "net",
     ];
     const DELETE: &[&str] = &["rm", "rmdir", "del", "erase", "rd", "unlink"];
     const SEND: &[&str] = &[
@@ -400,6 +423,10 @@ fn refused_program(name: &str, args: &[String]) -> Option<&'static str> {
         "rsync",
         "invoke-webrequest",
         "iwr",
+        "certutil",
+        "bitsadmin",
+        "socat",
+        "tftp",
     ];
     const SHELLS: &[&str] = &[
         "sh",
@@ -409,10 +436,19 @@ fn refused_program(name: &str, args: &[String]) -> Option<&'static str> {
         "dash",
         "ksh",
         "csh",
+        "tcsh",
         "cmd",
         "powershell",
         "pwsh",
         "wsl",
+        "wscript",
+        "cscript",
+    ];
+    // Programs whose job is to start another program. They would let a refused program through.
+    const WRAPPERS: &[&str] = &[
+        "env", "xargs", "nohup", "nice", "timeout", "time", "command", "exec", "busybox", "setsid",
+        "stdbuf", "start", "eval", "watch", "strace", "ltrace", "gdb", "script", "doas",
+        "parallel",
     ];
     if WIPE.contains(&name) {
         return Some("this program can damage the machine or take it over, so it is refused");
@@ -423,17 +459,56 @@ fn refused_program(name: &str, args: &[String]) -> Option<&'static str> {
     if SEND.contains(&name) {
         return Some("this program can send files off the machine, so it is refused");
     }
+    if WRAPPERS.contains(&name) {
+        return Some("it starts other programs, which would get around the refusal list; run the program directly");
+    }
+    if name == "find"
+        && args.iter().any(|a| {
+            matches!(
+                a.as_str(),
+                "-exec" | "-execdir" | "-ok" | "-okdir" | "-delete"
+            )
+        })
+    {
+        return Some("find with -exec or -delete would run or delete things outside the checks");
+    }
     if SHELLS.contains(&name) {
         return Some(
             "a shell would run text that nobody checked; run the program directly instead",
         );
     }
     if name == "git" {
-        const NO: &[&str] = &["push", "clean", "remote", "config", "credential"];
-        if let Some(sub) = args.iter().find(|a| !a.starts_with('-')) {
-            if NO.contains(&sub.as_str()) {
-                return Some("this git command changes history, settings or sends work off the machine, so it is refused");
-            }
+        const NO: &[&str] = &[
+            "push",
+            "clean",
+            "remote",
+            "config",
+            "credential",
+            "submodule",
+            "filter-branch",
+            "send-email",
+            "daemon",
+            "http-backend",
+            "fast-import",
+        ];
+        // Anywhere in the arguments, because `git -c x=y push` and `git --git-dir=. push`
+        // put other words before the subcommand.
+        if args.iter().any(|a| NO.contains(&a.as_str())) {
+            return Some("this git command changes history, settings or sends work off the machine, so it is refused");
+        }
+        let runs_programs = |a: &str| {
+            a == "-c"
+                || a == "-O"
+                || a.starts_with("-O")
+                || a.starts_with("--config-env")
+                || a.starts_with("--upload-pack")
+                || a.starts_with("--receive-pack")
+                || a.starts_with("--exec-path")
+                || a.starts_with("--open-files-in-pager")
+                || a.starts_with("--ext-diff")
+        };
+        if args.iter().any(|a| runs_programs(a)) {
+            return Some("this git option can make git run another program, so it is refused");
         }
         if args.iter().any(|a| a == "--hard") {
             return Some("a hard reset throws work away, so it is refused");
@@ -760,7 +835,7 @@ mod tests {
     fn a_command_runs_without_a_shell_and_without_secrets() {
         let d = dir();
         std::env::set_var("TRIPLE_M_TEST_API_KEY", "super-secret");
-        let command: Vec<String> = ["env"].iter().map(|s| s.to_string()).collect();
+        let command: Vec<String> = ["printenv"].iter().map(|s| s.to_string()).collect();
         if let Ok(out) = apply(d.path(), &Mutation::Run { command }) {
             assert!(out.contains("exit code 0"));
             assert!(!out.contains("super-secret"));
@@ -851,5 +926,61 @@ mod tests {
         assert!(Mutation::Delete { path: "x".into() }
             .describe()
             .starts_with("DELETE x"));
+    }
+
+    #[test]
+    fn windows_tricks_for_reaching_protected_files_are_refused() {
+        let d = dir();
+        for bad in [
+            ".env::$DATA",
+            ".env.",
+            ".env ",
+            "ENV~1",
+            "a.txt:hidden",
+            "sub/GIT~1/config",
+            "name.",
+        ] {
+            assert!(confine(d.path(), bad).is_err(), "{bad} should be refused");
+        }
+    }
+
+    #[test]
+    fn programs_that_start_other_programs_are_refused() {
+        for cmd in [
+            vec!["env", "rm", "-rf", "x"],
+            vec!["xargs", "rm"],
+            vec!["timeout", "5", "sh"],
+            vec!["find", ".", "-delete"],
+            vec!["find", ".", "-exec", "x", "{}", ";"],
+            vec!["git", "-c", "alias.x=!sh", "x"],
+            vec!["git", "--git-dir=.", "push"],
+            vec!["git", "fetch", "--upload-pack=evil"],
+            vec!["git", "grep", "-Oevil", "x"],
+            vec!["certutil", "-urlcache"],
+        ] {
+            let cmd: Vec<String> = cmd.into_iter().map(String::from).collect();
+            assert!(check_command(&cmd).is_err(), "{cmd:?} should be refused");
+        }
+        for cmd in [
+            vec!["find", ".", "-name", "*.rs"],
+            vec!["git", "diff"],
+            vec!["git", "log", "-n", "3"],
+        ] {
+            let cmd: Vec<String> = cmd.into_iter().map(String::from).collect();
+            assert!(check_command(&cmd).is_ok(), "{cmd:?} should be allowed");
+        }
+    }
+
+    #[test]
+    fn the_approval_text_cannot_carry_terminal_escapes() {
+        let m = Mutation::Run {
+            command: vec!["echo".into(), "safe\x1b[2K\x1b[1Ahidden".into()],
+        };
+        assert!(!m.describe().contains('\x1b'));
+        let w = Mutation::Write {
+            path: "a\x1b[31m.txt".into(),
+            content: "x\x1b]0;t\x07".into(),
+        };
+        assert!(!w.describe().contains('\x1b'));
     }
 }
