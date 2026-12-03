@@ -36,3 +36,14 @@ jobs:
 
       - name: Run the list command
         run: cargo run -q -p triple-m-cli -- list
+
+      - name: Build the program
+        run: cargo build -p triple-m-cli
+
+      - name: Smoke test the real program in a fresh folder
+        shell: bash
+        run: |
+          BIN=target/debug/triple-m
+          if [ -f target/debug/triple-m.exe ]; then BIN=target/debug/triple-m.exe; fi
+          PY=$(command -v python3 || command -v python)
+          "$PY" tools/smoke.py "$BIN"

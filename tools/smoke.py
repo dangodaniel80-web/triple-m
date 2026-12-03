@@ -1,0 +1,62 @@
+#!/usr/bin/env python3
+"""Runs the built triple-m binary in a fresh temporary folder and checks real behaviour.
+Needs no network and no model. Usage: smoke.py PATH_TO_BINARY"""
+import os, subprocess, sys, tempfile
+
+BIN = os.path.abspath(sys.argv[1])
+failures = []
+
+
+def run(args, cwd, env_extra=None):
+    env = dict(os.environ, NO_COLOR="1", RUST_BACKTRACE="0")
+    for k in ("TRIPLE_M_LOCAL_ONLY", "TRIPLE_M_PROVIDER", "GROQ_API_KEY", "GEMINI_API_KEY"):
+        env.pop(k, None)
+    env.update(env_extra or {})
+    p = subprocess.run([BIN] + args, cwd=cwd, capture_output=True, text=True, env=env, timeout=120, stdin=subprocess.DEVNULL)
+    return p.returncode, (p.stdout or "") + (p.stderr or "")
+
+
+def check(name, ok, detail=""):
+    print(("PASS " if ok else "FAIL ") + name)
+    if not ok:
+        failures.append(name)
+        print("   " + detail[:600].replace("\n", "\n   "))
+
+
+root = tempfile.mkdtemp(prefix="tm smoke ")  # a space in the path on purpose
+os.makedirs(os.path.join(root, "src"))
+open(os.path.join(root, "src", "a.txt"), "w").write("hello\n")
+open(os.path.join(root, ".env"), "w").write("SECRET=abc\n")
+open(os.path.join(root, "rules.toml"), "w").write(
+    '[[rule]]\nid = "no-todo"\ndescription = "No TODO."\npattern = "TODO"\nfiles = ["txt"]\n')
+
+code, out = run(["list"], root)
+check("list works", code == 0, out)
+
+code, out = run(["snapshot", "--root", root], root)
+check("snapshot is created", code == 0, out)
+snaps = os.path.join(root, ".triple-m", "snapshots")
+ids = sorted(os.listdir(snaps)) if os.path.isdir(snaps) else []
+check("snapshot is stored", len(ids) == 1, out)
+
+open(os.path.join(root, "src", "a.txt"), "w").write("changed\n")
+code, out = run(["restore", ids[0], "--root", root, "--yes"], root) if ids else (1, "no snapshot")
+check("restore brings the file back", open(os.path.join(root, "src", "a.txt")).read() == "hello\n", out)
+check("restore leaves .env alone", open(os.path.join(root, ".env")).read() == "SECRET=abc\n", out)
+
+open(os.path.join(root, "src", "b.txt"), "w").write("TODO fix\n")
+code, out = run(["rules", "--root", root], root)
+check("rules finds a broken rule (exit 1)", code == 1 and "no-todo" in out, out)
+
+open(os.path.join(root, "Cargo.toml"), "w").write('[package]\nname="x"\nversion="0.1.0"\nedition="2021"\n[dependencies]\nserde = "1"\n')
+code, out = run(["--local-only", "check-deps", os.path.join(root, "Cargo.toml")], root)
+check("local-only refuses registry lookups", code != 0 and "ocal-only" in out, out)
+
+code, out = run(["review", "--root", root], root, {"TRIPLE_M_LOCAL_ONLY": "1", "TRIPLE_M_PROVIDER": "groq", "GROQ_API_KEY": "x"})
+check("local-only refuses a cloud model", code != 0 and "ocal-only" in out, out)
+
+code, out = run(["agent", "--root", os.path.join(root, "nope-missing"), "--goal", "hi"], root)
+check("a missing folder gives a clear error", code != 0 and "nope-missing" in out, out)
+
+print("\n%d failed" % len(failures))
+sys.exit(1 if failures else 0)

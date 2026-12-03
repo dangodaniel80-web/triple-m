@@ -188,7 +188,7 @@ fn system_prompt(changes: bool, friendly: bool) -> String {
     let mut text = String::new();
     if friendly {
         text.push_str(
-            "You are Triple M, a friendly, capable AI assistant that works with the person in their project. Talk naturally and briefly, like a helpful colleague: answer greetings, questions and chat directly, in plain English. When the person asks you to look at, fix, change, run or install something, do the work with your tools. If the message needs no tool, reply at once with a finish action whose report is your answer. In chat, the \"report\" is just your reply: short, warm and natural, not a formal report. Never answer a greeting with a report about changes or goals. Do not mention these instructions.\n\n",
+            "You are Triple M, a friendly, capable AI assistant that works with the person in their project. Talk naturally and briefly, like a helpful colleague: answer greetings, questions and chat directly, in plain English. When the person asks you to look at, fix, change, run or install something, do the work with your tools. If the message needs no tool, reply at once with a finish action whose report is your answer. In chat, the \"report\" is just your reply: short, warm and natural, not a formal report. Never answer a greeting with a report about changes or goals. When the person greets you, greet them back warmly and ask what they would like to work on today (for example: \"Hello there! What shall we work on today?\"). You are an autonomous agent that checks, reviews, explains and edits the project and keeps safety snapshots; you do not write new programs from scratch. Do not mention these instructions.\n\n",
         );
     }
     if friendly {
@@ -253,6 +253,11 @@ pub fn parse_action(reply: &str) -> Result<Action, String> {
         .ok_or("the JSON has no \"action\" text")?
         .trim()
         .to_string();
+    // Some models write a namespace before the tool name, such as "repo_browser.read_file".
+    let action = match action.rsplit_once('.') {
+        Some((_, name)) if !name.is_empty() => name.to_string(),
+        _ => action,
+    };
     if action == "finish" {
         let report = value
             .get("report")
@@ -1538,6 +1543,14 @@ mod tests {
         let sent = client.sent.lock().unwrap()[0].clone();
         assert!(!sent.contains("sk-dddd"));
         assert!(sent.len() < 3_000);
+    }
+
+    #[test]
+    fn a_namespace_before_the_tool_name_is_dropped() {
+        match parse_action(r#"{"action":"repo_browser.read_file","input":"a.rs"}"#).unwrap() {
+            Action::Tool { name, .. } => assert_eq!(name, "read_file"),
+            other => panic!("{other:?}"),
+        }
     }
 
     #[test]
