@@ -189,10 +189,13 @@ impl ModelClient for AnthropicClient {
 /// Picks the provider from settings. `get` reads one setting, for example from the environment.
 /// Ollama is used unless `TRIPLE_M_PROVIDER` says `anthropic`, which also needs `ANTHROPIC_API_KEY`.
 pub fn client_from_settings(
-    get: impl Fn(&str) -> Option<String>,
+    raw: impl Fn(&str) -> Option<String>,
 ) -> Result<Box<dyn ModelClient>, CoreError> {
+    // A blank setting, such as one copied unchanged from .env.example, counts as not set.
+    let get = |key: &str| raw(key).filter(|v| !v.trim().is_empty());
     let provider = get("TRIPLE_M_PROVIDER")
         .unwrap_or_else(|| "ollama".to_string())
+        .trim()
         .to_ascii_lowercase();
     match provider.as_str() {
         "ollama" => Ok(Box::new(OllamaClient {
@@ -288,6 +291,19 @@ mod tests {
             ("ANTHROPIC_API_KEY", "  "),
         ])));
         assert!(empty.is_err());
+    }
+
+    #[test]
+    fn blank_settings_count_as_unset() {
+        // This is what a copy of .env.example looks like before anyone edits it.
+        let blanks = HashMap::from([
+            ("TRIPLE_M_PROVIDER", ""),
+            ("OLLAMA_HOST", ""),
+            ("OLLAMA_MODEL", ""),
+            ("ANTHROPIC_API_KEY", ""),
+        ]);
+        let client = client_from_settings(settings_from(blanks)).unwrap();
+        assert_eq!(client.provider(), "ollama");
     }
 
     #[test]
