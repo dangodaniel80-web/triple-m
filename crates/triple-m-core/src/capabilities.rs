@@ -2,7 +2,7 @@
 //! Checks that run commands or change files are not here yet. They need an explicit
 //! approval step before the orchestrator can start them.
 
-use std::path::PathBuf;
+use std::path::{Path, PathBuf};
 
 use async_trait::async_trait;
 
@@ -25,15 +25,17 @@ impl Capability for RulesCheck {
 
     async fn run(&self, input: &str) -> Result<String, CapabilityError> {
         let root = PathBuf::from(input);
-        blocking(move || {
-            let text = std::fs::read_to_string(root.join(RULES_FILE))
-                .map_err(|e| format!("no {RULES_FILE} in {}: {e}", root.display()))?;
-            let rules = rules::parse_rules(&text).map_err(|e| e.to_string())?;
-            let violations = rules::check_tree(&root, &rules).map_err(|e| e.to_string())?;
-            Ok(rules_report(&violations))
-        })
-        .await
+        blocking(move || rules_check_report(&root)).await
     }
+}
+
+/// Runs the pattern rules in `rules.toml` over a project folder and returns the report.
+pub fn rules_check_report(root: &Path) -> Result<String, String> {
+    let text = std::fs::read_to_string(root.join(RULES_FILE))
+        .map_err(|e| format!("no {RULES_FILE} in {}: {e}", root.display()))?;
+    let rules = rules::parse_rules(&text).map_err(|e| e.to_string())?;
+    let violations = rules::check_tree(root, &rules).map_err(|e| e.to_string())?;
+    Ok(rules_report(&violations))
 }
 
 /// Input: a dependency file (Cargo.toml, package.json or requirements.txt). Output: a verdict per name.
@@ -51,18 +53,18 @@ impl Capability for DependencyCheck {
 
     async fn run(&self, input: &str) -> Result<String, CapabilityError> {
         let path = PathBuf::from(input);
-        blocking(move || {
-            let name = path.display().to_string();
-            let text = std::fs::read_to_string(&path)
-                .map_err(|e| format!("could not read {name}: {e}"))?;
-            let dependencies = deps::parse_manifest(&name, &text).map_err(|e| e.to_string())?;
-            let client = HttpRegistry::from_env().map_err(|e| e.to_string())?;
-            let results =
-                deps::check_dependencies(&dependencies, &client, chrono::Utc::now(), RECENT_DAYS);
-            Ok(deps_report(&results))
-        })
-        .await
+        blocking(move || dependency_check_report(&path)).await
     }
+}
+
+/// Checks each dependency name in a manifest against its public registry and returns the report.
+pub fn dependency_check_report(path: &Path) -> Result<String, String> {
+    let name = path.display().to_string();
+    let text = std::fs::read_to_string(path).map_err(|e| format!("could not read {name}: {e}"))?;
+    let dependencies = deps::parse_manifest(&name, &text).map_err(|e| e.to_string())?;
+    let client = HttpRegistry::from_env().map_err(|e| e.to_string())?;
+    let results = deps::check_dependencies(&dependencies, &client, chrono::Utc::now(), RECENT_DAYS);
+    Ok(deps_report(&results))
 }
 
 /// Runs blocking work off the async threads, and turns its failure into a capability error.

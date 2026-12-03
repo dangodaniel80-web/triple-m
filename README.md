@@ -4,7 +4,7 @@ Triple M (`triple-m`) is an AI agent that finds the everyday problems developers
 
 ## Status
 
-Early build. The command-line program can list the problem backlog, take snapshots and restore them, check dependencies against public registries, run project checks, check pattern rules, review a change with a model, and check a change against written rules. It can also explain a change to a reviewer. All seven problems in `problems.json` now have a capability.
+Early build. The command-line program can list the problem backlog, take snapshots and restore them, check dependencies against public registries, run project checks, check pattern rules, review a change with a model, and check a change against written rules. It can also explain a change to a reviewer, and run an autonomous investigator agent that chooses its own steps. All seven problems in `problems.json` now have a capability.
 
 ## Build and run
 
@@ -139,6 +139,25 @@ cargo run -p triple-m-cli -- rules-review --root path/to/repo
 - Credentials are removed from the rules and the diff before sending. The rules and the diff together stay within the provider's size cap.
 - Each finding names the rule and quotes the offending line. The model's line numbers are often off by one or two, so trust the quoted line. A model can also be wrong, so read each finding before acting on it.
 - It is a separate review from the agent that wrote the code, using the same provider settings as `review`.
+
+## Run the investigator agent
+
+`agent` is an autonomous AI agent. You give it a goal, and a model decides for itself, step by step, which tool to use next, reads what comes back, and writes a report.
+
+```bash
+cargo run -p triple-m-cli -- agent --root path/to/repo
+cargo run -p triple-m-cli -- agent --root path/to/repo --goal "Check whether the new dependency is real"
+```
+
+It can use five tools, and only these: `changed_files`, `read_diff`, `read_rules`, `rules_check` and `dependency_check`. The model chooses which, in what order, and when to stop. It prints each step as it happens.
+
+**It can only read.** It cannot edit, delete, run or install anything. This is on purpose: a loop that acts by itself cannot give the warning before each change that this project requires. Letting an agent fix things would be a later step, with a snapshot first and your approval for each change.
+
+- Limits are enforced in code, not left to the model: at most 8 steps and 10 model calls per run, a fixed tool list, and each tool checks its own input. `read_diff` serves only files in the change. `dependency_check` takes only `Cargo.toml`, `package.json` or `requirements.txt` inside the project, and does not follow links.
+- Credentials are removed from the goal and from every tool result before they are sent. Every request stays within the provider's size limit, dropping the oldest results first.
+- What it reads is sent to the model: the change and your written rules. A dependency check looks package names up on crates.io, npm or PyPI.
+- On Groq's free tier the agent waits and retries when the rate limit is reached, so a run can take a few minutes.
+- A model can be wrong or miss things. Read the report before you act on it. Exit code 1 if the agent stops before it finishes.
 
 ## Explain a change
 

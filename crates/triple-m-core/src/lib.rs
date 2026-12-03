@@ -1,6 +1,7 @@
 //! Core library for triple-m: the capability trait, the registry, the problem
 //! backlog and a runner that enforces a time limit.
 
+pub mod agent;
 pub mod backlog;
 pub mod capabilities;
 pub mod capability;
