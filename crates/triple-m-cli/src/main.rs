@@ -1,6 +1,7 @@
 //! Command-line program for triple-m.
 
 mod chat;
+mod setup;
 
 use std::path::{Path, PathBuf};
 
@@ -50,6 +51,14 @@ enum Command {
         #[arg(long, default_value = ".")]
         root: PathBuf,
     },
+
+    /// First-run setup: asks for your free Groq key once, checks it, and saves it in your own
+    /// user folder. Nothing is shown while you type the key.
+    Setup,
+
+    /// Check that everything works and say what is missing: the key, the model, and the tools
+    /// your own projects may need.
+    Doctor,
 
     /// Open the interactive screen: type a goal and watch the autonomous agent work on it.
     /// This is also what runs when you type `triple-m` with no command.
@@ -177,6 +186,11 @@ fn main() -> Result<()> {
     // Only the .env in the folder you run from. `dotenvy::dotenv()` would also search parent
     // folders, so a file you never saw could change your settings.
     let _ = dotenvy::from_path(".env");
+    // Then the key saved by `triple-m setup`. Real environment variables and the project .env
+    // come first: dotenvy never overrides a variable that is already set.
+    if let Some(saved) = setup::config_path() {
+        let _ = dotenvy::from_path(saved);
+    }
     init_tracing();
     let cli = Cli::parse();
     if cli.local_only {
@@ -188,6 +202,8 @@ fn main() -> Result<()> {
     match command {
         Command::Chat { root } => chat::run(root),
         Command::Mcp { root } => run_mcp(root),
+        Command::Setup => setup::run_setup(),
+        Command::Doctor => setup::run_doctor(),
         Command::List => list(),
         Command::Snapshot { root } => take_snapshot(&root),
         Command::Snapshots { root } => show_snapshots(&root),
