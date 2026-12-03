@@ -4,7 +4,7 @@ Triple M (`triple-m`) is an AI agent that finds the everyday problems developers
 
 ## Status
 
-Early build. The command-line program can list the problem backlog, take snapshots and restore them, and check dependencies against public registries. Each everyday problem is still to be solved.
+Early build. The command-line program can list the problem backlog, take snapshots and restore them, check dependencies against public registries, run project checks, check pattern rules, review a change with a model, and check a change against written rules. One problem is still to be solved: explaining a change to a reviewer. See `problems.json` for each problem's status.
 
 ## Build and run
 
@@ -106,9 +106,23 @@ cargo run -p triple-m-cli -- review --root path/to/repo
   - `groq` (cloud, free tier): set `TRIPLE_M_PROVIDER=groq` and `GROQ_API_KEY`. Create the key yourself at https://console.groq.com. The diff is sent to Groq, so check its data policy before reviewing private code. Set `GROQ_MODEL` to change the model (default `openai/gpt-oss-20b`).
   - `ollama` (on your machine, the default): install it from https://ollama.com, then run `ollama pull llama3.2`. Set `OLLAMA_MODEL` to use another model.
   - Anthropic is disabled in this build because it is paid.
-- Credentials are removed from the diff before it is sent. The diff is capped at 200 KB.
+- Credentials are removed from the diff before it is sent. The diff is capped at 200 KB for Ollama and 12 KB for Groq, because Groq's free tier allows only about 8,000 tokens a minute. A cut diff is reported.
 - The command says which provider receives the diff before it runs.
 - Settings can go in a `.env` file in the folder you run the command from. Copy `.env.example` to start.
+
+## Check a change against written rules
+
+`rules-review` sends your written rules and the uncommitted change to a model, and asks which rules the change breaks. It covers rules that `rules` cannot check because they are written as prose.
+
+```bash
+cargo run -p triple-m-cli -- rules-review --root path/to/repo
+```
+
+- It reads only these files in the project folder: `AGENTS.md`, `CLAUDE.md`, and the rule descriptions in `rules.toml`. No other file is read, and links are not followed.
+- With none of those files, nothing is sent and no model is called.
+- Credentials are removed from the rules and the diff before sending. The rules and the diff together stay within the provider's size cap.
+- Each finding names the rule and quotes the offending line. The model's line numbers are often off by one or two, so trust the quoted line. A model can also be wrong, so read each finding before acting on it.
+- It is a separate review from the agent that wrote the code, using the same provider settings as `review`.
 
 ## Problems
 
