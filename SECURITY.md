@@ -16,11 +16,11 @@ Triple M is being rebuilt from an instructions-only skill into a program that ru
 
 ## What the agent can and cannot do
 
-The `agent` command runs a model in a loop. By default it is read-only: it can read the uncommitted change, the written rules and dependency files, and nothing else. With `--allow-changes` or `--autonomous` it can also read project files, write, replace text, delete, and run commands (which is how it installs). In `--allow-changes` mode you approve each change. In `--autonomous` mode you confirm once and it does not ask again. A snapshot is taken before the first change in both modes.
+The `agent` command runs a model in a loop. By default it is autonomous. With `--read-only` it can only read the uncommitted change, the written rules and dependency files. By default (autonomous) it can also read project files, write, replace text, delete, and run commands (which is how it installs). With `--ask` you approve each change. By default it does not ask. A snapshot is taken before the first change in both modes.
 
 What is enforced in code: paths must be relative and inside the project, with no `..` and no symbolic links; `.git`, `.triple-m`, `.env` files and key files can be neither read nor changed; commands run with no shell, in the project folder, with a 2-minute limit and without environment variables whose names contain KEY, TOKEN, SECRET or PASSWORD; a list of dangerous programs is refused. Steps and model calls are capped. Credentials are removed from everything sent to the model.
 
-What is not: this is not a sandbox. An approved command runs with your own permissions and may do things the program list does not name, or things a snapshot cannot undo. A model can be steered by text inside the files it reads (prompt injection). Use `--autonomous` only on work you can recover.
+What is not: this is not a sandbox. An approved command runs with your own permissions and may do things the program list does not name, or things a snapshot cannot undo. A model can be steered by text inside the files it reads (prompt injection). It is autonomous by default, so use it on work you can recover.
 
 ## Maintainer checklist
 
