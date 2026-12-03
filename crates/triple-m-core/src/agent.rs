@@ -567,9 +567,12 @@ pub fn run_agent_with(
             Ok(reply) => reply,
             // Some services reject a reply the model wrote as a function call. That is an
             // unusable reply, not a failed run: tell the model and let it try again.
-            Err(message) if message.contains("tool_use_failed") => {
-                let problem = "the service rejected your reply because it was written as a \
-function call; write the JSON object as plain text instead";
+            Err(message)
+                if message.contains("tool_use_failed")
+                    || message.contains("output_parse_failed") =>
+            {
+                let problem = "the service rejected your reply because it was not a clean JSON \
+object; reply with only the JSON object as plain text";
                 on_event(&AgentEvent::Invalid {
                     number,
                     problem: problem.to_string(),
@@ -1045,6 +1048,18 @@ mod tests {
         assert!(outcome.finished);
         assert!(outcome.steps[0].failed);
         assert!(client.sent.lock().unwrap()[1].contains("plain text"));
+    }
+
+    #[test]
+    fn a_reply_the_service_could_not_parse_is_retried() {
+        let repo = repo_with_change("fn a() {}\nfn b() {}\n");
+        let client = Script::with_results(vec![
+            Err("Groq could not answer. (HTTP 400: output_parse_failed)".to_string()),
+            Ok(FINISH.to_string()),
+        ]);
+        let outcome = run_agent(repo.path(), "go", &client, &fast(), &mut quiet);
+        assert!(outcome.finished);
+        assert!(outcome.steps[0].failed);
     }
 
     #[test]
