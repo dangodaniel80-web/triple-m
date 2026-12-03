@@ -129,7 +129,7 @@ cargo run -p triple-m-cli -- review --root path/to/repo
 ```
 
 - **Free only.** Three providers are allowed:
-  - `groq` (cloud, free tier): set `TRIPLE_M_PROVIDER=groq` and `GROQ_API_KEY`. Create the key yourself at https://console.groq.com. The diff is sent to Groq, so check its data policy before reviewing private code. Set `GROQ_MODEL` to change the model (default `openai/gpt-oss-20b`).
+  - `groq` (cloud, free tier): set `TRIPLE_M_PROVIDER=groq` and `GROQ_API_KEY`. Create the key yourself at https://console.groq.com. The diff is sent to Groq, so check its data policy before reviewing private code. Set `GROQ_MODEL` to change the model (default `openai/gpt-oss-120b`, the strongest model Groq listed for this key when checked; `openai/gpt-oss-20b` is lighter and has its own, separate daily limit).
   - `gemini` (cloud, free tier): set `TRIPLE_M_PROVIDER=gemini`, `GEMINI_API_KEY` (create it yourself in Google AI Studio) and `GEMINI_MODEL`. There is no built-in default model, because Google renames them: copy a current name from AI Studio. It uses Google's [OpenAI-compatible endpoint](https://ai.google.dev/gemini-api/docs/openai). Your code is sent to Google, so check its data policy. The free-tier limits and model names were not checked when this was written, so confirm them in AI Studio.
   - `ollama` (on your machine, the default): install it from https://ollama.com, then run `ollama pull llama3.2`. Set `OLLAMA_MODEL` to use another model.
   - Anthropic is disabled in this build because it is paid.
