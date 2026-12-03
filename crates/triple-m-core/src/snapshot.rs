@@ -524,7 +524,9 @@ mod tests {
         let store = dir.path().join(".triple-m/snapshots/snap-x");
         let target = store.join(fake_path);
         fs::create_dir_all(target.parent().unwrap()).unwrap();
-        fs::copy(store.join("a.txt"), &target).unwrap();
+        // Read, then write: copying onto "a.txt:stream" while a.txt is open fails on Windows.
+        let bytes = fs::read(store.join("a.txt")).unwrap();
+        fs::write(&target, bytes).unwrap();
         let manifest = store.join("manifest.json");
         let text = fs::read_to_string(&manifest)
             .unwrap()
