@@ -46,6 +46,17 @@ triple-m is free to run and uses free cloud models only. Nothing is paid, and th
 
 triple-m is an agent that checks, reviews, explains and edits a project and keeps safety snapshots. It is not a code generator.
 
+## How the agent works like an engineer
+
+The agent follows a few engineering habits, written into its instructions and checked by the program:
+
+- It reads and finds the cause before it changes anything, and makes the smallest change that solves the goal.
+- A snapshot is taken before the first change, so you can go back.
+- **Proof before "done".** After it edits or deletes files, it may not finish until it has run something (the tests or the build). If it tries, it is sent back once. If nothing can be run, it must say plainly that the work was not verified.
+- It must not weaken or delete a test to make it pass, and its report says what it changed, what it ran and what that showed.
+
+These habits are in the spirit of "agentic engineering" and of [pstack](https://flaviocopes.com/pstack) (Lauren Tan's verification-first workflows for coding agents). triple-m does not include pstack's skills or code; the rules above are its own and are small.
+
 ## Check dependencies
 
 `check-deps` reads a dependency file and checks each name against its public registry: crates.io (`Cargo.toml`), npm (`package.json`) or PyPI (`requirements.txt`). It reports names that do not exist, and names first published within 30 days.

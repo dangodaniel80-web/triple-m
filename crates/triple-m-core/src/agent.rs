@@ -215,7 +215,13 @@ step, until you can write your report.\n\nTools you may use:\n",
 refused by the person you work for; if so, do not repeat it, try another way or finish. Change only \
 what the goal needs. Read a file before you change it. After you change code, run the project's \
 tests or build if you can, and fix what they show. Install a package only when the goal needs it, \
-and use the exact name. Never touch secrets, .env files or keys.\n",
+and use the exact name. Never touch secrets, .env files or keys.\n\
+Work like a careful engineer. Understand before you change: read the relevant files and find the \
+cause, not just the symptom. Make the smallest change that solves the goal, one thing at a time. \
+Prove it: run the tests or the build after every change, and never say something works unless a \
+command you ran showed it. If a check fails, read the failure and fix the cause; do not weaken or \
+delete a test to make it pass. In your report say what you changed, what you ran, and what it \
+showed, and be plain about anything you could not verify.\n",
         );
     } else {
         text.push_str(
@@ -589,6 +595,11 @@ pub fn run_agent(
 struct ChangeState {
     snapshot: Option<String>,
     changes: usize,
+    /// Files were changed and no command has run since. Finishing now would be a claim with
+    /// no proof behind it.
+    unverified: bool,
+    /// The agent has already been told once to verify before finishing.
+    verify_asked: bool,
 }
 
 /// Runs one tool that looks at files or changes them. Only called when an approver was given.
@@ -638,6 +649,8 @@ Try another way, or finish and explain."
             }
             let result = apply(root, &mutation)?;
             state.changes += 1;
+            // Running a command is the proof; editing or deleting files makes the work unproven.
+            state.unverified = !matches!(mutation, Mutation::Run { .. });
             Ok(result)
         }
     }
@@ -675,6 +688,8 @@ pub fn run_agent_with(
     let mut state = ChangeState {
         snapshot: None,
         changes: 0,
+        unverified: false,
+        verify_asked: false,
     };
     let mut provider_now = client.provider().to_string();
     // Unusable replies in a row. Two in a row mean the model is too weak for this job, so a
@@ -770,6 +785,28 @@ object; reply with only the JSON object as plain text";
         }
         match parse_action(&reply) {
             Ok(Action::Finish { report }) => {
+                // Proof before "done": after editing, the work must be run once before the
+                // agent may finish. It is told once; after that it may finish and say so.
+                if changes_allowed && state.unverified && !state.verify_asked && number < max_steps
+                {
+                    state.verify_asked = true;
+                    let problem = "you changed files but have not run anything since. Run the \
+project's tests or build (or another command that proves the change works) now, fix what it \
+shows, then finish. If nothing can be run, finish and say plainly that it was not verified";
+                    on_event(&AgentEvent::Invalid {
+                        number,
+                        problem: problem.to_string(),
+                    });
+                    steps.push(StepLog {
+                        number,
+                        tool: "(finish)".to_string(),
+                        input: String::new(),
+                        reason: String::new(),
+                        observation: format!("Not finished yet: {problem}."),
+                        failed: true,
+                    });
+                    continue;
+                }
                 let (report, n) = redact(&report);
                 return AgentOutcome {
                     steps,
@@ -1445,6 +1482,54 @@ mod tests {
         assert!(outcome.steps[1].failed);
         assert!(!outcome.steps[2].observation.contains(".env"));
         assert!(outcome.steps[2].observation.contains("a.txt"));
+    }
+
+    #[test]
+    fn finishing_after_an_edit_with_no_run_is_sent_back_once() {
+        let d = scratch();
+        let (outcome, _, _) = run_changes(
+            d.path(),
+            &[
+                r#"{"action":"write_file","path":"n.txt","content":"x"}"#,
+                FINISH,
+                r#"{"action":"run_command","command":["git","--version"]}"#,
+                FINISH,
+            ],
+            true,
+        );
+        assert!(outcome.finished);
+        assert_eq!(outcome.steps[1].tool, "(finish)");
+        assert!(outcome.steps[1].failed);
+        assert!(outcome.steps[1].observation.contains("not run anything"));
+        assert_eq!(outcome.steps[2].tool, "run_command");
+    }
+
+    #[test]
+    fn the_agent_may_finish_unverified_after_being_asked_once() {
+        let d = scratch();
+        let (outcome, _, _) = run_changes(
+            d.path(),
+            &[
+                r#"{"action":"write_file","path":"n.txt","content":"x"}"#,
+                FINISH,
+                FINISH,
+            ],
+            true,
+        );
+        assert!(outcome.finished);
+        assert_eq!(outcome.steps.len(), 2);
+    }
+
+    #[test]
+    fn reading_only_never_asks_for_proof() {
+        let d = scratch();
+        let (outcome, _, _) = run_changes(
+            d.path(),
+            &[r#"{"action":"list_files","input":""}"#, FINISH],
+            true,
+        );
+        assert!(outcome.finished);
+        assert_eq!(outcome.steps.len(), 1);
     }
 
     #[test]
