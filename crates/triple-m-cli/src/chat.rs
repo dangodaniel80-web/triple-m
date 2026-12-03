@@ -339,13 +339,25 @@ pub fn run(root: PathBuf) -> Result<()> {
     }
     let client = client_from_settings(|key| std::env::var(key).ok())?;
     let provider = client.provider().to_string();
-    let mut mode = Mode::Ask;
+    let mut mode = match std::env::var("TRIPLE_M_MODE").as_deref() {
+        Ok("ask") => Mode::Ask,
+        Ok("read") => Mode::Read,
+        _ => Mode::Auto,
+    };
     let mut steps = 12usize;
     banner(&provider, &root, mode, steps);
     if provider == "groq" {
         println!(
             "  {}",
             "Groq's free tier has a rate limit, so a goal can take a few minutes.".dark_grey()
+        );
+        println!();
+    }
+    if mode == Mode::Auto {
+        println!(
+            "  {}",
+            "It will edit, delete, run programs and install without asking. A snapshot is taken before the first change. Type /ask to be asked first, or /read to stop it changing anything."
+                .red()
         );
         println!();
     }
@@ -385,18 +397,8 @@ pub fn run(root: PathBuf) -> Result<()> {
                     println!("  mode: {}", mode.label());
                 }
                 "auto" => {
-                    println!(
-                        "  {}",
-                        "Autonomous: the agent will edit, delete, run programs and install WITHOUT asking each time. A snapshot is taken first, but it is not a sandbox and cannot undo everything."
-                            .red()
-                    );
-                    let answer = read_line("  Type yes to allow that: ");
-                    if answer.as_deref().map(str::to_lowercase).as_deref() == Some("yes") {
-                        mode = Mode::Auto;
-                        println!("  mode: {}", mode.label());
-                    } else {
-                        println!("  Not confirmed. Mode unchanged.");
-                    }
+                    mode = Mode::Auto;
+                    println!("  mode: {}", mode.label());
                 }
                 "color" | "colour" | "theme" => match parts.next() {
                     Some(name) => match THEMES.iter().position(|(n, _)| *n == name) {
