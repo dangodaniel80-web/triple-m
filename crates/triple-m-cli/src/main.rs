@@ -29,6 +29,12 @@ use triple_m_core::{
     about = "An AI agent that solves everyday developer problems."
 )]
 struct Cli {
+    /// Use only models on this computer. Cloud models are refused and no package registry is
+    /// asked about dependencies, so triple-m itself sends nothing out. Same as setting
+    /// TRIPLE_M_LOCAL_ONLY=1.
+    #[arg(long, global = true)]
+    local_only: bool,
+
     /// With no command, the interactive screen opens.
     #[command(subcommand)]
     command: Option<Command>,
@@ -173,6 +179,9 @@ fn main() -> Result<()> {
     let _ = dotenvy::from_path(".env");
     init_tracing();
     let cli = Cli::parse();
+    if cli.local_only {
+        std::env::set_var("TRIPLE_M_LOCAL_ONLY", "1");
+    }
     let command = cli.command.unwrap_or(Command::Chat {
         root: PathBuf::from("."),
     });
@@ -644,6 +653,9 @@ fn run_agent_command(
             }
             AgentEvent::Snapshotted { id } => {
                 println!("  snapshot {id} saved before the first change");
+            }
+            AgentEvent::ProviderChanged { from, to } => {
+                println!("  model changed from {from} to {to}. From here your code goes to {to}.");
             }
             AgentEvent::Finalising => {
                 println!("Out of steps. Asking for the final report.");

@@ -59,6 +59,9 @@ impl Capability for DependencyCheck {
 
 /// Checks each dependency name in a manifest against its public registry and returns the report.
 pub fn dependency_check_report(path: &Path) -> Result<String, String> {
+    if crate::model::local_only() {
+        return Err("Local-only mode is on, so package names are not looked up on crates.io, npm or PyPI. Turn local-only off to check dependencies.".to_string());
+    }
     let name = path.display().to_string();
     let text = std::fs::read_to_string(path).map_err(|e| format!("could not read {name}: {e}"))?;
     let dependencies = deps::parse_manifest(&name, &text).map_err(|e| e.to_string())?;

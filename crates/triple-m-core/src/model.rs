@@ -45,6 +45,16 @@ pub trait ModelClient: Send + Sync {
     fn max_input_bytes(&self) -> usize {
         crate::review::DIFF_LIMIT_BYTES
     }
+    /// Like `complete`, for a reply that must be one JSON object. A provider that can force
+    /// valid JSON does so here, which helps small local models.
+    fn complete_json(&self, request: &ChatRequest) -> Result<String, CoreError> {
+        self.complete(request)
+    }
+    /// Called when the model keeps giving unusable replies. A client that has a stronger model
+    /// to fall back on switches to it and returns true.
+    fn escalate(&self) -> bool {
+        false
+    }
 }
 
 /// The JSON body for an Ollama chat request (no streaming).
@@ -57,6 +67,13 @@ pub fn ollama_body(model: &str, request: &ChatRequest) -> Value {
             {"role": "user", "content": request.user}
         ]
     })
+}
+
+/// The same body, asking Ollama to answer with valid JSON only.
+pub fn ollama_json_body(model: &str, request: &ChatRequest) -> Value {
+    let mut body = ollama_body(model, request);
+    body["format"] = json!("json");
+    body
 }
 
 /// The reply text from an Ollama chat response: `message.content`.
@@ -231,12 +248,17 @@ impl AnthropicClient {
 
 /// The HTTP agent for model calls. Uses the same TLS roots as the dependency check, so a
 /// TLS-inspecting proxy works when `SSL_CERT_FILE` is set.
-fn agent() -> Result<ureq::Agent, CoreError> {
-    let config = ureq::Agent::config_builder()
+fn agent(url: &str) -> Result<ureq::Agent, CoreError> {
+    let builder = ureq::Agent::config_builder()
         .http_status_as_error(false)
-        .tls_config(crate::deps::tls_from_env()?)
-        .build();
-    Ok(ureq::Agent::new_with_config(config))
+        .tls_config(crate::deps::tls_from_env()?);
+    // A model on this computer is never reached through a proxy.
+    let builder = if is_local_host(url) {
+        builder.proxy(None)
+    } else {
+        builder
+    };
+    Ok(ureq::Agent::new_with_config(builder.build()))
 }
 
 /// Sends a JSON POST and returns (status, body). Errors name the provider, never the key.
@@ -250,7 +272,7 @@ fn post(
         provider: provider.to_string(),
         message,
     };
-    let mut request = agent()?
+    let mut request = agent(url)?
         .post(url)
         .header("Content-Type", "application/json");
     for (name, value) in headers {
@@ -305,14 +327,14 @@ fn short(text: &str) -> String {
     crate::secrets::redact(&cut).0
 }
 
-impl ModelClient for OllamaClient {
-    fn provider(&self) -> &str {
-        "ollama"
-    }
-
-    fn complete(&self, request: &ChatRequest) -> Result<String, CoreError> {
+impl OllamaClient {
+    fn chat(&self, request: &ChatRequest, json_only: bool) -> Result<String, CoreError> {
         let url = format!("{}/api/chat", self.base_url.trim_end_matches('/'));
-        let body = ollama_body(&self.model, request);
+        let body = if json_only {
+            ollama_json_body(&self.model, request)
+        } else {
+            ollama_body(&self.model, request)
+        };
         let (status, text) = post("ollama", &url, &[], &body)?;
         if status != 200 {
             return Err(CoreError::Model {
@@ -324,6 +346,136 @@ impl ModelClient for OllamaClient {
             provider: "ollama".into(),
             message,
         })
+    }
+}
+
+impl ModelClient for OllamaClient {
+    fn provider(&self) -> &str {
+        "ollama"
+    }
+
+    fn complete(&self, request: &ChatRequest) -> Result<String, CoreError> {
+        self.chat(request, false)
+    }
+
+    fn complete_json(&self, request: &ChatRequest) -> Result<String, CoreError> {
+        self.chat(request, true)
+    }
+}
+
+/// Asks the local Ollama which models are installed and returns the largest, which is normally
+/// the most capable. Embedding models are ignored. None when Ollama does not answer or has none.
+pub fn strongest_local_model(base_url: &str) -> Option<String> {
+    let url = format!("{}/api/tags", base_url.trim_end_matches('/'));
+    let response = agent(&url).ok()?.get(&url).call().ok()?;
+    let text = response.into_body().read_to_string().ok()?;
+    pick_strongest(&text)
+}
+
+/// The largest chat model named in an Ollama `/api/tags` reply.
+pub fn pick_strongest(tags_json: &str) -> Option<String> {
+    let value: Value = serde_json::from_str(tags_json).ok()?;
+    value
+        .get("models")?
+        .as_array()?
+        .iter()
+        .filter_map(|m| {
+            let name = m.get("name")?.as_str()?;
+            let size = m.get("size").and_then(Value::as_u64).unwrap_or(0);
+            let lower = name.to_ascii_lowercase();
+            if lower.contains("embed") || lower.contains("rerank") {
+                return None;
+            }
+            Some((size, name.to_string()))
+        })
+        .max()
+        .map(|(_, name)| name)
+}
+
+/// Whether the local-only switch is on: set `TRIPLE_M_LOCAL_ONLY` to 1, true, yes or on. When on,
+/// no cloud model is used, no model address outside this computer is allowed, and package
+/// registries are not asked about dependencies.
+pub fn local_only() -> bool {
+    std::env::var("TRIPLE_M_LOCAL_ONLY")
+        .map(|v| {
+            matches!(
+                v.trim().to_ascii_lowercase().as_str(),
+                "1" | "true" | "yes" | "on"
+            )
+        })
+        .unwrap_or(false)
+}
+
+/// A local model with an optional cloud model behind it. Calls go to the local one. If it cannot
+/// be reached, or the caller says it is too weak (`escalate`), the cloud model takes over for the
+/// rest of the run. The cloud model is never present when local-only is on.
+pub struct FallbackClient {
+    local: Box<dyn ModelClient>,
+    cloud: Option<Box<dyn ModelClient>>,
+    on_cloud: std::sync::atomic::AtomicBool,
+}
+
+impl FallbackClient {
+    pub fn new(local: Box<dyn ModelClient>, cloud: Option<Box<dyn ModelClient>>) -> Self {
+        Self {
+            local,
+            cloud,
+            on_cloud: std::sync::atomic::AtomicBool::new(false),
+        }
+    }
+
+    fn current(&self) -> &dyn ModelClient {
+        match (
+            &self.cloud,
+            self.on_cloud.load(std::sync::atomic::Ordering::SeqCst),
+        ) {
+            (Some(cloud), true) => cloud.as_ref(),
+            _ => self.local.as_ref(),
+        }
+    }
+
+    fn call(
+        &self,
+        run: impl Fn(&dyn ModelClient) -> Result<String, CoreError>,
+    ) -> Result<String, CoreError> {
+        match run(self.current()) {
+            Ok(reply) => Ok(reply),
+            Err(err) => {
+                // Only a local failure moves to the cloud. A cloud failure is reported as it is.
+                if self.escalate() {
+                    run(self.current())
+                } else {
+                    Err(err)
+                }
+            }
+        }
+    }
+}
+
+impl ModelClient for FallbackClient {
+    fn provider(&self) -> &str {
+        self.current().provider()
+    }
+
+    fn max_input_bytes(&self) -> usize {
+        self.current().max_input_bytes()
+    }
+
+    fn complete(&self, request: &ChatRequest) -> Result<String, CoreError> {
+        self.call(|c| c.complete(request))
+    }
+
+    fn complete_json(&self, request: &ChatRequest) -> Result<String, CoreError> {
+        self.call(|c| c.complete_json(request))
+    }
+
+    fn escalate(&self) -> bool {
+        use std::sync::atomic::Ordering;
+        if self.cloud.is_some() && !self.on_cloud.swap(true, Ordering::SeqCst) {
+            tracing::info!("switching from the local model to the cloud model");
+            return true;
+        }
+        false
     }
 }
 
@@ -352,6 +504,54 @@ impl ModelClient for AnthropicClient {
     }
 }
 
+/// The local model client. Without `OLLAMA_MODEL`, the largest model installed in Ollama is used.
+fn make_ollama(
+    get: &dyn Fn(&str) -> Option<String>,
+    local_only_on: bool,
+) -> Result<Box<dyn ModelClient>, CoreError> {
+    let base_url = get("OLLAMA_HOST").unwrap_or_else(|| DEFAULT_OLLAMA_URL.to_string());
+    let is_local = is_local_host(&base_url);
+    if local_only_on && !is_local {
+        return Err(CoreError::Setting(format!(
+            "Local-only mode is on, but OLLAMA_HOST is {base_url}, which is not on this computer."
+        )));
+    }
+    // A .env file in a folder you did not write could point this at someone else's server and
+    // receive your code. A server on another machine needs a deliberate yes.
+    if !is_local && get("TRIPLE_M_ALLOW_REMOTE_OLLAMA").is_none() {
+        return Err(CoreError::Setting(format!(
+            "OLLAMA_HOST is {base_url}, which is not on this computer, so your code would be sent there. If you trust it, set TRIPLE_M_ALLOW_REMOTE_OLLAMA=1. Otherwise remove OLLAMA_HOST, and check any .env file in this folder."
+        )));
+    }
+    let model = get("OLLAMA_MODEL")
+        .or_else(|| strongest_local_model(&base_url))
+        .unwrap_or_else(|| DEFAULT_OLLAMA_MODEL.to_string());
+    Ok(Box::new(OllamaClient { base_url, model }))
+}
+
+/// The free cloud model to fall back on: `TRIPLE_M_CLOUD` (groq or gemini) if set, otherwise
+/// whichever has a key. None when no key is set.
+fn make_cloud(get: &dyn Fn(&str) -> Option<String>) -> Option<Box<dyn ModelClient>> {
+    let groq = || {
+        get("GROQ_API_KEY").map(|key| -> Box<dyn ModelClient> {
+            Box::new(GroqClient::new(
+                key,
+                get("GROQ_MODEL").unwrap_or_else(|| DEFAULT_GROQ_MODEL.to_string()),
+            ))
+        })
+    };
+    let gemini = || {
+        let key = get("GEMINI_API_KEY")?;
+        let model = get("GEMINI_MODEL")?;
+        Some(Box::new(GeminiClient::new(key, model)) as Box<dyn ModelClient>)
+    };
+    match get("TRIPLE_M_CLOUD").as_deref().map(str::trim) {
+        Some("gemini") => gemini(),
+        Some("groq") => groq(),
+        _ => groq().or_else(gemini),
+    }
+}
+
 /// True when the address names this computer: localhost, 127.x.x.x or ::1.
 pub fn is_local_host(url: &str) -> bool {
     let rest = url.split("://").last().unwrap_or(url);
@@ -373,25 +573,32 @@ pub fn client_from_settings(
 ) -> Result<Box<dyn ModelClient>, CoreError> {
     // A blank setting, such as one copied unchanged from .env.example, counts as not set.
     let get = |key: &str| raw(key).filter(|v| !v.trim().is_empty());
+    let local_only_on = get("TRIPLE_M_LOCAL_ONLY")
+        .map(|v| {
+            matches!(
+                v.trim().to_ascii_lowercase().as_str(),
+                "1" | "true" | "yes" | "on"
+            )
+        })
+        .unwrap_or(false);
     let provider = get("TRIPLE_M_PROVIDER")
         .unwrap_or_else(|| "ollama".to_string())
         .trim()
         .to_ascii_lowercase();
     match provider.as_str() {
-        "ollama" => {
-            let base_url = get("OLLAMA_HOST").unwrap_or_else(|| DEFAULT_OLLAMA_URL.to_string());
-            // A .env file in a folder you did not write could point this at someone else's
-            // server and receive your code. A server on another machine needs a deliberate yes.
-            if !is_local_host(&base_url) && get("TRIPLE_M_ALLOW_REMOTE_OLLAMA").is_none() {
-                return Err(CoreError::Setting(format!(
-                    "OLLAMA_HOST is {base_url}, which is not on this computer, so your code would be sent there. If you trust it, set TRIPLE_M_ALLOW_REMOTE_OLLAMA=1. Otherwise remove OLLAMA_HOST, and check any .env file in this folder."
-                )));
-            }
-            Ok(Box::new(OllamaClient {
-                base_url,
-                model: get("OLLAMA_MODEL").unwrap_or_else(|| DEFAULT_OLLAMA_MODEL.to_string()),
-            }))
+        "ollama" => make_ollama(&get, local_only_on),
+        "auto" => {
+            let local = make_ollama(&get, local_only_on)?;
+            let cloud = if local_only_on {
+                None
+            } else {
+                make_cloud(&get)
+            };
+            Ok(Box::new(FallbackClient::new(local, cloud)))
         }
+        "groq" | "gemini" if local_only_on => Err(CoreError::Setting(
+            "Local-only mode is on, so cloud models are refused and nothing is sent to one. Use TRIPLE_M_PROVIDER=ollama, or turn local-only off (TRIPLE_M_LOCAL_ONLY=0).".to_string(),
+        )),
         "groq" => {
             let key = get("GROQ_API_KEY").ok_or_else(|| {
                 CoreError::Setting(
@@ -417,10 +624,10 @@ pub fn client_from_settings(
             Ok(Box::new(GeminiClient::new(key, model)))
         }
         "anthropic" => Err(CoreError::Setting(
-            "Anthropic is disabled in this build because it is paid. Use TRIPLE_M_PROVIDER=ollama, groq or gemini, or leave it blank.".to_string(),
+            "Anthropic is disabled in this build because it is paid. Use TRIPLE_M_PROVIDER=ollama, groq, gemini or auto, or leave it blank.".to_string(),
         )),
         other => Err(CoreError::Setting(format!(
-            "TRIPLE_M_PROVIDER '{other}' is not known: use ollama, groq or gemini"
+            "TRIPLE_M_PROVIDER '{other}' is not known: use ollama, auto, groq or gemini"
         ))),
     }
 }
@@ -625,5 +832,161 @@ mod tests {
         let key = format!("gsk_{}", "a".repeat(30));
         let message = groq_error_message(401, &format!("bad key {key}"));
         assert!(!message.contains(&key));
+    }
+
+    #[test]
+    fn the_largest_installed_chat_model_is_chosen() {
+        let tags = r#"{"models":[
+            {"name":"nomic-embed-text:latest","size":900000000},
+            {"name":"llama3.2:latest","size":2000000000},
+            {"name":"big-model:30b","size":19000000000},
+            {"name":"mid:7b","size":4700000000}]}"#;
+        assert_eq!(pick_strongest(tags).as_deref(), Some("big-model:30b"));
+        assert_eq!(pick_strongest(r#"{"models":[]}"#), None);
+        assert_eq!(pick_strongest("not json"), None);
+    }
+
+    fn settings(pairs: &[(&'static str, &'static str)]) -> impl Fn(&str) -> Option<String> {
+        settings_from(pairs.iter().copied().collect())
+    }
+
+    #[test]
+    fn local_only_refuses_every_cloud_provider_and_remote_hosts() {
+        for provider in ["groq", "gemini"] {
+            let err = client_from_settings(settings(&[
+                ("TRIPLE_M_LOCAL_ONLY", "1"),
+                ("TRIPLE_M_PROVIDER", provider),
+                ("GROQ_API_KEY", "k"),
+                ("GEMINI_API_KEY", "k"),
+                ("GEMINI_MODEL", "m"),
+            ]))
+            .err()
+            .expect("must be refused");
+            assert!(err.to_string().contains("Local-only"), "{err}");
+        }
+        let err = client_from_settings(settings(&[
+            ("TRIPLE_M_LOCAL_ONLY", "on"),
+            ("OLLAMA_HOST", "http://10.0.0.5:11434"),
+            ("TRIPLE_M_ALLOW_REMOTE_OLLAMA", "1"),
+        ]))
+        .err()
+        .expect("must be refused");
+        assert!(err.to_string().contains("not on this computer"), "{err}");
+    }
+
+    #[test]
+    fn auto_has_no_cloud_model_behind_it_when_local_only_is_on() {
+        // With local-only on, a key being present must not matter.
+        let client = client_from_settings(settings(&[
+            ("TRIPLE_M_LOCAL_ONLY", "yes"),
+            ("TRIPLE_M_PROVIDER", "auto"),
+            ("OLLAMA_MODEL", "x"),
+            ("GROQ_API_KEY", "k"),
+        ]))
+        .unwrap();
+        assert_eq!(client.provider(), "ollama");
+        assert!(!client.escalate(), "there must be nothing to escalate to");
+        assert_eq!(client.provider(), "ollama");
+    }
+
+    #[test]
+    fn auto_with_a_cloud_key_can_escalate_once() {
+        let client = client_from_settings(settings(&[
+            ("TRIPLE_M_PROVIDER", "auto"),
+            ("OLLAMA_MODEL", "x"),
+            ("GROQ_API_KEY", "k"),
+        ]))
+        .unwrap();
+        assert_eq!(client.provider(), "ollama");
+        assert!(client.escalate());
+        assert_eq!(client.provider(), "groq");
+        assert!(!client.escalate(), "only once");
+    }
+
+    /// A tiny stand-in for Ollama on this computer. It answers /api/tags and /api/chat and keeps
+    /// the body of every chat request.
+    fn fake_ollama() -> (String, std::sync::Arc<std::sync::Mutex<Vec<String>>>) {
+        use std::io::{Read, Write};
+        let listener = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+        let url = format!("http://{}", listener.local_addr().unwrap());
+        let seen = std::sync::Arc::new(std::sync::Mutex::new(Vec::new()));
+        let keep = seen.clone();
+        std::thread::spawn(move || {
+            for stream in listener.incoming() {
+                let Ok(mut stream) = stream else { break };
+                let mut data = Vec::new();
+                let mut buf = [0u8; 4096];
+                let (head_end, length) = loop {
+                    let n = stream.read(&mut buf).unwrap_or(0);
+                    data.extend_from_slice(&buf[..n]);
+                    let text = String::from_utf8_lossy(&data).to_string();
+                    if let Some(pos) = text.find("\r\n\r\n") {
+                        let length = text[..pos]
+                            .lines()
+                            .find_map(|l| {
+                                l.to_ascii_lowercase()
+                                    .strip_prefix("content-length:")
+                                    .map(|v| v.trim().parse::<usize>().unwrap_or(0))
+                            })
+                            .unwrap_or(0);
+                        break (pos + 4, length);
+                    }
+                    if n == 0 {
+                        break (data.len(), 0);
+                    }
+                };
+                while data.len() < head_end + length {
+                    let n = stream.read(&mut buf).unwrap_or(0);
+                    if n == 0 {
+                        break;
+                    }
+                    data.extend_from_slice(&buf[..n]);
+                }
+                let text = String::from_utf8_lossy(&data).to_string();
+                let body = if text.starts_with("GET /api/tags") {
+                    r#"{"models":[{"name":"small:1b","size":1000},{"name":"strong:30b","size":9000}]}"#.to_string()
+                } else {
+                    keep.lock().unwrap().push(text[head_end..].to_string());
+                    r#"{"message":{"role":"assistant","content":"{\"action\":\"finish\",\"report\":\"ok\"}"},"done":true}"#.to_string()
+                };
+                let reply = format!(
+                    "HTTP/1.1 200 OK\r\nContent-Type: application/json\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{}",
+                    body.len(),
+                    body
+                );
+                let _ = stream.write_all(reply.as_bytes());
+            }
+        });
+        (url, seen)
+    }
+
+    #[test]
+    fn a_local_model_is_found_chosen_and_asked_for_json() {
+        let (url, seen) = fake_ollama();
+        let leaked: &'static str = Box::leak(url.into_boxed_str());
+        let client = client_from_settings(settings(&[
+            ("OLLAMA_HOST", leaked),
+            ("TRIPLE_M_ALLOW_REMOTE_OLLAMA", "1"),
+        ]))
+        .unwrap();
+        let req = ChatRequest {
+            system: "s".into(),
+            user: "u".into(),
+        };
+        client.complete_json(&req).unwrap();
+        client.complete(&req).unwrap();
+        let bodies = seen.lock().unwrap().clone();
+        assert_eq!(bodies.len(), 2, "{bodies:?}");
+        let first: Value = serde_json::from_str(&bodies[0]).unwrap();
+        let second: Value = serde_json::from_str(&bodies[1]).unwrap();
+        assert_eq!(
+            first["model"], "strong:30b",
+            "the largest installed model is used"
+        );
+        assert_eq!(first["format"], "json");
+        assert!(
+            second.get("format").is_none(),
+            "prose requests are not forced to JSON"
+        );
     }
 }
