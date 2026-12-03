@@ -41,6 +41,25 @@ cargo run -p triple-m-cli -- restore <id>        # dry run
 cargo run -p triple-m-cli -- restore <id> --yes  # make the changes
 ```
 
+## Run project checks
+
+`checks` runs the commands listed in `checks.toml` at your project root, one after another. Example `checks.toml`:
+
+```toml
+[[check]]
+name = "unit-tests"
+command = ["cargo", "test", "--workspace"]
+```
+
+- Commands run without a shell, so text in the file cannot add extra commands.
+- Each check stops after 10 minutes. A command that spawns its own children may leave them running for a moment after a timeout.
+- The command lists what it will run first. Those commands are code from your project, and they can change files in it.
+- Exit code 1 if any check fails, times out, or cannot start.
+
+```bash
+cargo run -p triple-m-cli -- checks --root path/to/project
+```
+
 ## Problems
 
 The seven developer problems and their evidence are in [`problems.json`](problems.json).
