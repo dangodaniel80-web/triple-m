@@ -15,7 +15,7 @@ pub const DEFAULT_OLLAMA_MODEL: &str = "llama3.2";
 pub const GEMINI_URL: &str =
     "https://generativelanguage.googleapis.com/v1beta/openai/chat/completions";
 pub const GROQ_URL: &str = "https://api.groq.com/openai/v1/chat/completions";
-pub const DEFAULT_GROQ_MODEL: &str = "openai/gpt-oss-20b";
+pub const DEFAULT_GROQ_MODEL: &str = "openai/gpt-oss-120b";
 /// Groq's free tier allows about 8,000 tokens per minute for this model, input and output
 /// together. Code runs near 3 bytes a token, so this keeps one request well inside the limit
 /// and leaves room for the reply.
