@@ -2,10 +2,12 @@
 
 use std::path::{Path, PathBuf};
 
-use anyhow::Result;
+use anyhow::{bail, Context, Result};
+use chrono::Utc;
 use clap::{Parser, Subcommand};
+use triple_m_core::deps::{self, HttpRegistry, RECENT_DAYS};
 use triple_m_core::snapshot::{self, DEFAULT_LIMIT_BYTES};
-use triple_m_core::{builtin_registry, Backlog};
+use triple_m_core::{builtin_registry, check_dependencies, Backlog, Outcome};
 
 #[derive(Debug, Parser)]
 #[command(
@@ -37,6 +39,14 @@ enum Command {
         root: PathBuf,
     },
 
+    /// Check each dependency in a file against its public registry. Exits 1 on a missing,
+    /// invalid or unverifiable name. A name first published within 30 days is a warning only.
+    #[command(name = "check-deps")]
+    CheckDeps {
+        /// Cargo.toml, package.json or requirements.txt.
+        file: PathBuf,
+    },
+
     /// Restore a snapshot. Shows what would change; add --yes to make the changes.
     Restore {
         /// Snapshot id, from `triple-m snapshots`.
@@ -58,6 +68,7 @@ fn main() -> Result<()> {
         Command::Snapshot { root } => take_snapshot(&root),
         Command::Snapshots { root } => show_snapshots(&root),
         Command::Restore { id, root, yes } => restore(&root, &id, yes),
+        Command::CheckDeps { file } => check_deps(&file),
     }
 }
 
@@ -161,6 +172,64 @@ fn restore(root: &Path, id: &str, yes: bool) -> Result<()> {
     if !yes && !plan.to_write.is_empty() {
         println!();
         println!("To make these changes, run again with --yes.");
+    }
+    Ok(())
+}
+
+fn check_deps(file: &Path) -> Result<()> {
+    let name = file.display().to_string();
+    let text = std::fs::read_to_string(file).with_context(|| format!("could not read {name}"))?;
+    let dependencies = deps::parse_manifest(&name, &text)?;
+    println!(
+        "Checking {} dependencies from {name} (one registry request per second)...",
+        dependencies.len()
+    );
+
+    let results = check_dependencies(
+        &dependencies,
+        &HttpRegistry::from_env()?,
+        Utc::now(),
+        RECENT_DAYS,
+    );
+    let mut failures = 0usize;
+    for result in &results {
+        let registry = result.dependency.ecosystem.label();
+        let dep = &result.dependency.name;
+        match &result.outcome {
+            Outcome::Ok => println!("  ok        {dep:<32} {registry}"),
+            Outcome::Recent { first_published } => println!(
+                "  RECENT    {dep:<32} {registry}, first published {}",
+                first_published.format("%Y-%m-%d")
+            ),
+            Outcome::Missing => {
+                failures += 1;
+                println!("  MISSING   {dep:<32} no such package on {registry}");
+            }
+            Outcome::Invalid => {
+                failures += 1;
+                println!("  INVALID   {dep:<32} not a valid package name; not sent");
+            }
+            Outcome::Error(message) => {
+                failures += 1;
+                println!("  ERROR     {dep:<32} could not check on {registry}: {message}");
+            }
+        }
+    }
+
+    let recent = results
+        .iter()
+        .filter(|r| matches!(r.outcome, Outcome::Recent { .. }))
+        .count();
+    println!();
+    println!(
+        "Summary: {} checked, {failures} failed, {recent} recent (warning only).",
+        results.len()
+    );
+    if failures > 0 {
+        bail!(
+            "{failures} dependenc{} failed the check",
+            if failures == 1 { "y" } else { "ies" }
+        );
     }
     Ok(())
 }
