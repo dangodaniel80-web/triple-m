@@ -1,5 +1,5 @@
 //! Removes credentials from text before any of it is sent to a model.
-//! The same eight formats are checked by tools/check_skill.py.
+//! The same nine formats are checked by tools/check_skill.py.
 
 use std::sync::OnceLock;
 
@@ -18,6 +18,7 @@ fn patterns() -> &'static [Regex] {
             r"AIza[0-9A-Za-z_\-]{35}",
             r"sk-ant-[A-Za-z0-9_\-]{20,}",
             r"sk-[A-Za-z0-9]{32,}",
+            r"gsk_[A-Za-z0-9]{20,}",
             r"xox[baprs]-[A-Za-z0-9-]{10,}",
             r"-----BEGIN [A-Z ]*PRIVATE KEY-----",
         ]
@@ -66,6 +67,7 @@ mod tests {
             format!("AIza{}", "b".repeat(35)),
             format!("sk-ant-{}", "c".repeat(20)),
             format!("sk-{}", "d".repeat(32)),
+            format!("gsk_{}", "f".repeat(20)),
             format!("xox{}-{}", "b", "e".repeat(10)),
             format!("-----BEGIN {}PRIVATE KEY-----", "RSA "),
         ];
