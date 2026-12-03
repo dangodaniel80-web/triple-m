@@ -60,6 +60,27 @@ command = ["cargo", "test", "--workspace"]
 cargo run -p triple-m-cli -- checks --root path/to/project
 ```
 
+## Check project rules
+
+`rules` checks your project against the rules in `rules.toml`. Each rule is a pattern. Example:
+
+```toml
+[[rule]]
+id = "no-debug-print"
+description = "Remove debug printing before committing."
+pattern = 'println!\('
+files = ["rs"]
+```
+
+- Rules are patterns, so no AI model is needed. Rules written in prose, such as AGENTS.md or CLAUDE.md, are **not** checked. Turn each one into a pattern to enforce it.
+- `files` limits a rule to some file types. Leave it out to check all text files.
+- Build output, `.git`, `target/`, `node_modules/`, `.env`, `rules.toml` itself, and files over 2 MB are skipped.
+- Exit code 1 if any line breaks a rule.
+
+```bash
+cargo run -p triple-m-cli -- rules --root path/to/project
+```
+
 ## Problems
 
 The seven developer problems and their evidence are in [`problems.json`](problems.json).

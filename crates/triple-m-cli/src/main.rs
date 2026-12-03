@@ -7,6 +7,7 @@ use chrono::Utc;
 use clap::{Parser, Subcommand};
 use triple_m_core::checks::{self, CheckStatus, CHECKS_FILE, DEFAULT_CHECK_TIMEOUT};
 use triple_m_core::deps::{self, HttpRegistry, RECENT_DAYS};
+use triple_m_core::rules::{self, RULES_FILE};
 use triple_m_core::snapshot::{self, DEFAULT_LIMIT_BYTES};
 use triple_m_core::{builtin_registry, check_dependencies, Backlog, Outcome};
 
@@ -47,6 +48,13 @@ enum Command {
         root: PathBuf,
     },
 
+    /// Find lines that break a rule in rules.toml. Exits 1 if any line breaks a rule.
+    Rules {
+        /// Project folder that holds rules.toml.
+        #[arg(long, default_value = ".")]
+        root: PathBuf,
+    },
+
     /// Check each dependency in a file against its public registry. Exits 1 on a missing,
     /// invalid or unverifiable name. A name first published within 30 days is a warning only.
     #[command(name = "check-deps")]
@@ -78,6 +86,7 @@ fn main() -> Result<()> {
         Command::Restore { id, root, yes } => restore(&root, &id, yes),
         Command::CheckDeps { file } => check_deps(&file),
         Command::Checks { root } => run_checks(&root),
+        Command::Rules { root } => run_rules(&root),
     }
 }
 
@@ -293,6 +302,42 @@ fn run_checks(root: &Path) -> Result<()> {
     );
     if failed > 0 {
         bail!("{failed} check(s) did not pass");
+    }
+    Ok(())
+}
+
+fn run_rules(root: &Path) -> Result<()> {
+    let path = root.join(RULES_FILE);
+    let text = std::fs::read_to_string(&path)
+        .with_context(|| format!("no {RULES_FILE} in {}", root.display()))?;
+    let rules = rules::parse_rules(&text)?;
+    if rules.is_empty() {
+        bail!("{RULES_FILE} lists no rules");
+    }
+    println!(
+        "Checking the project against {} rule(s) from {}.",
+        rules.len(),
+        path.display()
+    );
+    let violations = rules::check_tree(root, &rules)?;
+    for violation in &violations {
+        println!();
+        println!(
+            "{}:{}  [{}]",
+            violation.path, violation.line, violation.rule_id
+        );
+        println!("    {}", violation.text);
+        println!("    rule: {}", violation.description);
+    }
+    println!();
+    println!("Summary: {} violation(s).", violations.len());
+    for name in ["AGENTS.md", "CLAUDE.md"] {
+        if root.join(name).is_file() {
+            println!("Note: {name} is not checked. Only rules in {RULES_FILE} are enforced.");
+        }
+    }
+    if !violations.is_empty() {
+        bail!("{} rule violation(s) found", violations.len());
     }
     Ok(())
 }
