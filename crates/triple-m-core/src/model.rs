@@ -12,6 +12,8 @@ use crate::error::CoreError;
 
 pub const DEFAULT_OLLAMA_URL: &str = "http://localhost:11434";
 pub const DEFAULT_OLLAMA_MODEL: &str = "llama3.2";
+pub const GEMINI_URL: &str =
+    "https://generativelanguage.googleapis.com/v1beta/openai/chat/completions";
 pub const GROQ_URL: &str = "https://api.groq.com/openai/v1/chat/completions";
 pub const DEFAULT_GROQ_MODEL: &str = "openai/gpt-oss-20b";
 /// Groq's free tier allows about 8,000 tokens per minute for this model, input and output
@@ -158,6 +160,56 @@ impl ModelClient for GroqClient {
             message,
         })
     }
+}
+
+/// Google's Gemini API through its OpenAI-compatible chat endpoint. The key is sent only in the
+/// Authorization header. There is no built-in default model, because Google renames them: set
+/// `GEMINI_MODEL` to a model name from Google AI Studio.
+pub struct GeminiClient {
+    api_key: String,
+    pub model: String,
+}
+
+impl GeminiClient {
+    pub fn new(api_key: String, model: String) -> Self {
+        Self { api_key, model }
+    }
+}
+
+impl ModelClient for GeminiClient {
+    fn provider(&self) -> &str {
+        "gemini"
+    }
+
+    fn complete(&self, request: &ChatRequest) -> Result<String, CoreError> {
+        let body = openai_body(&self.model, request);
+        let auth = format!("Bearer {}", self.api_key);
+        let headers = [("Authorization", auth.as_str())];
+        let (status, text) = post("gemini", GEMINI_URL, &headers, &body)?;
+        if status != 200 {
+            return Err(CoreError::Model {
+                provider: "gemini".into(),
+                message: gemini_error_message(status, &text),
+            });
+        }
+        parse_openai_reply(&text).map_err(|message| CoreError::Model {
+            provider: "gemini".into(),
+            message,
+        })
+    }
+}
+
+/// A plain sentence for a failed Gemini request, with the HTTP status and a short excerpt.
+pub fn gemini_error_message(status: u16, body: &str) -> String {
+    let lead = match status {
+        400 => "Gemini did not accept the request. Check GEMINI_MODEL: it must be a model name from Google AI Studio.",
+        401 | 403 => "Gemini did not accept the key. Check GEMINI_API_KEY in your .env file.",
+        404 => "Gemini does not know that model. Check GEMINI_MODEL against the model list in Google AI Studio.",
+        429 => "Gemini's free tier limit was reached. Wait a minute and try again.",
+        _ => "Gemini could not answer.",
+    };
+    let excerpt: String = body.chars().take(300).collect();
+    format!("{lead} (HTTP {status}: {})", excerpt.trim())
 }
 
 /// Ollama on the user's machine.
@@ -326,11 +378,24 @@ pub fn client_from_settings(
                 get("GROQ_MODEL").unwrap_or_else(|| DEFAULT_GROQ_MODEL.to_string()),
             )))
         }
+        "gemini" => {
+            let key = get("GEMINI_API_KEY").ok_or_else(|| {
+                CoreError::Setting(
+                    "GEMINI_API_KEY is not set. Put it in .env or the environment. It is never printed.".to_string(),
+                )
+            })?;
+            let model = get("GEMINI_MODEL").ok_or_else(|| {
+                CoreError::Setting(
+                    "GEMINI_MODEL is not set. Copy a model name from Google AI Studio into .env.".to_string(),
+                )
+            })?;
+            Ok(Box::new(GeminiClient::new(key, model)))
+        }
         "anthropic" => Err(CoreError::Setting(
-            "Anthropic is disabled in this build because it is paid. Use TRIPLE_M_PROVIDER=ollama or groq, or leave it blank.".to_string(),
+            "Anthropic is disabled in this build because it is paid. Use TRIPLE_M_PROVIDER=ollama, groq or gemini, or leave it blank.".to_string(),
         )),
         other => Err(CoreError::Setting(format!(
-            "TRIPLE_M_PROVIDER '{other}' is not known: use ollama or groq"
+            "TRIPLE_M_PROVIDER '{other}' is not known: use ollama, groq or gemini"
         ))),
     }
 }
@@ -405,6 +470,28 @@ mod tests {
         // Other errors are not recovered.
         assert!(recover_function_call(r#"{"error":{"code":"rate_limit_exceeded"}}"#).is_none());
         assert!(recover_function_call("not json").is_none());
+    }
+
+    #[test]
+    fn gemini_needs_a_key_and_a_model_name() {
+        let ok = client_from_settings(settings_from(HashMap::from([
+            ("TRIPLE_M_PROVIDER", "gemini"),
+            ("GEMINI_API_KEY", "k"),
+            ("GEMINI_MODEL", "some-model"),
+        ])))
+        .unwrap();
+        assert_eq!(ok.provider(), "gemini");
+        for missing in ["GEMINI_API_KEY", "GEMINI_MODEL"] {
+            let mut map = HashMap::from([
+                ("TRIPLE_M_PROVIDER", "gemini"),
+                ("GEMINI_API_KEY", "k"),
+                ("GEMINI_MODEL", "m"),
+            ]);
+            map.remove(missing);
+            let err = client_from_settings(settings_from(map)).err().unwrap();
+            assert!(err.to_string().contains(missing), "{err}");
+        }
+        assert!(gemini_error_message(429, "{}").contains("limit was reached"));
     }
 
     #[test]

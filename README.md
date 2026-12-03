@@ -118,8 +118,9 @@ cargo run -p triple-m-cli -- run dependency-check=Cargo.toml rules-check=path/to
 cargo run -p triple-m-cli -- review --root path/to/repo
 ```
 
-- **Free only.** Two providers are allowed:
+- **Free only.** Three providers are allowed:
   - `groq` (cloud, free tier): set `TRIPLE_M_PROVIDER=groq` and `GROQ_API_KEY`. Create the key yourself at https://console.groq.com. The diff is sent to Groq, so check its data policy before reviewing private code. Set `GROQ_MODEL` to change the model (default `openai/gpt-oss-20b`).
+  - `gemini` (cloud, free tier): set `TRIPLE_M_PROVIDER=gemini`, `GEMINI_API_KEY` (create it yourself in Google AI Studio) and `GEMINI_MODEL`. There is no built-in default model, because Google renames them: copy a current name from AI Studio. It uses Google's [OpenAI-compatible endpoint](https://ai.google.dev/gemini-api/docs/openai). Your code is sent to Google, so check its data policy. The free-tier limits and model names were not checked when this was written, so confirm them in AI Studio.
   - `ollama` (on your machine, the default): install it from https://ollama.com, then run `ollama pull llama3.2`. Set `OLLAMA_MODEL` to use another model.
   - Anthropic is disabled in this build because it is paid.
 - Credentials are removed from the diff before it is sent. The diff is capped at 200 KB for Ollama and 12 KB for Groq, because Groq's free tier allows only about 8,000 tokens a minute. A cut diff is reported.
@@ -161,6 +162,7 @@ Other tools that take an MCP server entry use the same command: `triple-m` with 
 
 Run `triple-m` with no command (or `triple-m chat --root path/to/project`) to open a coloured, interactive screen. Type a goal in plain words and watch the agent work, step by step. The agent is the same one as the `agent` command, with the same limits and the same snapshot before the first change.
 
+- You can just talk to it. Greetings, questions and chat get a direct answer in a few words, and it remembers the last few messages. When you ask for a job, it does the work with its tools. It shows no model brand on screen; `/model` tells you which provider is answering and that your code goes there.
 - It starts in **autonomous** mode: it changes things without asking, and takes a snapshot first. `/ask` makes it show each change and wait for one key: `y` yes, `n` no, `a` yes to all from now on. `/read` makes it look only. `/auto` goes back to autonomous. Set `TRIPLE_M_MODE=ask` (or `read`) in `.env` to start in another mode.
 - `/steps N`, `/snapshots`, `/restore ID` (add `yes` to apply), `/help`, `/quit`.
 - `/color cyan|blue|violet|green|amber` changes the accent colour. Set `TRIPLE_M_COLOR` in `.env` to keep one. Set `NO_COLOR=1` for no colour.
