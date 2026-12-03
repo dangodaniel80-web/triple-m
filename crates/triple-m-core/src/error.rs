@@ -16,7 +16,7 @@ pub enum CoreError {
     #[error("capability '{id}' did not finish within {limit:?}")]
     Timeout { id: String, limit: Duration },
 
-    #[error("capability '{id}' failed")]
+    #[error("capability '{id}' failed: {source}")]
     Capability {
         id: String,
         #[source]
@@ -74,6 +74,12 @@ pub enum CoreError {
 
     #[error("orchestration failed: {0}")]
     Orchestration(String),
+
+    #[error("model '{provider}' failed: {message}")]
+    Model { provider: String, message: String },
+
+    #[error("setting error: {0}")]
+    Setting(String),
 
     #[error("snapshot is damaged or unsafe at '{0}'; nothing was restored")]
     SnapshotCorrupt(String),
