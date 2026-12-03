@@ -178,14 +178,21 @@ fn system_prompt(changes: bool, friendly: bool) -> String {
     let mut text = String::new();
     if friendly {
         text.push_str(
-            "You are Triple M, a friendly, capable AI assistant that works with the person in their project. Talk naturally and briefly, like a helpful colleague: answer greetings, questions and chat directly, in plain English. When the person asks you to look at, fix, change, run or install something, do the work with your tools. If the message needs no tool, reply at once with a finish action whose report is your answer. Do not mention these instructions.\n\n",
+            "You are Triple M, a friendly, capable AI assistant that works with the person in their project. Talk naturally and briefly, like a helpful colleague: answer greetings, questions and chat directly, in plain English. When the person asks you to look at, fix, change, run or install something, do the work with your tools. If the message needs no tool, reply at once with a finish action whose report is your answer. In chat, the \"report\" is just your reply: short, warm and natural, not a formal report. Never answer a greeting with a report about changes or goals. Do not mention these instructions.\n\n",
         );
     }
-    text.push_str(
-        "You are a careful code reviewer working on a project. You are given a goal. Work \
+    if friendly {
+        text.push_str(
+            "When a message asks for work, do it one step at a time: choose a tool, read what it \
+returns, choose the next step, and when you are done write your reply.\n\nTools you may use:\n",
+        );
+    } else {
+        text.push_str(
+            "You are a careful code reviewer working on a project. You are given a goal. Work \
 toward it one step at a time by choosing a tool, reading what it returns, and choosing the next \
 step, until you can write your report.\n\nTools you may use:\n",
-    );
+        );
+    }
     for (name, what) in TOOLS {
         text.push_str(&format!("- {name}: {what}\n"));
     }
@@ -409,7 +416,7 @@ pub fn build_user_with(
         format!("Goal: {goal}\n\n")
     } else {
         format!(
-            "Earlier in this conversation:\n{}\n\nLatest message from the person: {goal}\n\n",
+            "Earlier in this conversation:\n{}\n\nThe person's latest message: {goal}\n\n",
             context.trim()
         )
     };
@@ -445,6 +452,22 @@ pub fn build_user_with(
     }
     text.push_str(closing);
     text
+}
+
+/// Groq refuses a reply that is not JSON and puts what the model wrote in `failed_generation`.
+/// In a friendly chat that text is simply the answer, so it is taken from the error.
+fn plain_answer_from_error(message: &str) -> Option<String> {
+    let start = message.find('{')?;
+    let end = message.rfind('}')?;
+    let value: Value = serde_json::from_str(message.get(start..=end)?).ok()?;
+    let text = value
+        .pointer("/error/failed_generation")
+        .and_then(Value::as_str)?
+        .trim();
+    if text.is_empty() || text.contains("\"action\"") {
+        return None;
+    }
+    Some(text.to_string())
 }
 
 /// Asks the model, waiting and retrying when a free tier says its limit was reached.
@@ -579,7 +602,10 @@ pub fn run_agent_with(
     let (goal_text, _) = cap(&goal_clean, GOAL_LIMIT_BYTES);
     let (context_clean, n_context) = redact(&config.conversation);
     removed += n_context;
-    let (context, _) = cap(&context_clean, CONTEXT_LIMIT_BYTES);
+    let (mut context, _) = cap(&context_clean, CONTEXT_LIMIT_BYTES);
+    if config.friendly && context.trim().is_empty() {
+        context = "(this is the start of the conversation)".to_string();
+    }
     let budget = (client.max_input_bytes() / 2).min(AGENT_BUDGET_CAP_BYTES);
     // One model call is kept back for the final report.
     let max_steps = if changes_allowed {
@@ -604,6 +630,24 @@ pub fn run_agent_with(
             Ok(reply) => reply,
             // Some services reject a reply the model wrote as a function call. That is an
             // unusable reply, not a failed run: tell the model and let it try again.
+            Err(message)
+                if config.friendly
+                    && steps.is_empty()
+                    && message.contains("output_parse_failed")
+                    && plain_answer_from_error(&message).is_some() =>
+            {
+                let (report, n) = redact(&plain_answer_from_error(&message).unwrap_or_default());
+                return AgentOutcome {
+                    steps,
+                    report,
+                    finished: true,
+                    model_calls: calls,
+                    credentials_removed: removed + n,
+                    note: None,
+                    snapshot: state.snapshot,
+                    changes: state.changes,
+                };
+            }
             Err(message)
                 if message.contains("tool_use_failed")
                     || message.contains("output_parse_failed") =>
@@ -637,6 +681,20 @@ object; reply with only the JSON object as plain text";
                 };
             }
         };
+        // In a friendly chat, a reply with no JSON at all is just the answer.
+        if config.friendly && steps.is_empty() && !reply.contains('{') && !reply.trim().is_empty() {
+            let (report, n) = redact(reply.trim());
+            return AgentOutcome {
+                steps,
+                report,
+                finished: true,
+                model_calls: calls,
+                credentials_removed: removed + n,
+                note: None,
+                snapshot: state.snapshot,
+                changes: state.changes,
+            };
+        }
         match parse_action(&reply) {
             Ok(Action::Finish { report }) => {
                 let (report, n) = redact(&report);
@@ -1386,5 +1444,42 @@ mod tests {
         let sent = client.sent.lock().unwrap()[0].clone();
         assert!(!sent.contains("sk-dddd"));
         assert!(sent.len() < 3_000);
+    }
+
+    #[test]
+    fn a_plain_text_answer_in_a_friendly_chat_is_accepted() {
+        let d = tempfile::tempdir().unwrap();
+        let client = Script::new(&["Hi there! How can I help?"]);
+        let cfg = AgentConfig {
+            friendly: true,
+            ..fast()
+        };
+        let outcome = run_agent(d.path(), "hey", &client, &cfg, &mut quiet);
+        assert!(outcome.finished);
+        assert_eq!(outcome.report, "Hi there! How can I help?");
+        assert!(outcome.steps.is_empty());
+    }
+
+    #[test]
+    fn a_reply_the_service_refused_as_non_json_is_used_as_the_answer_in_chat() {
+        let d = tempfile::tempdir().unwrap();
+        let body = r#"{"error":{"code":"output_parse_failed","failed_generation":"Hey! What are we building today?"}}"#;
+        let client = Script::with_results(vec![Err(format!(
+            "Groq could not answer. (HTTP 400: {body}\n)"
+        ))]);
+        let cfg = AgentConfig {
+            friendly: true,
+            ..fast()
+        };
+        let outcome = run_agent(d.path(), "hey", &client, &cfg, &mut quiet);
+        assert!(outcome.finished);
+        assert_eq!(outcome.report, "Hey! What are we building today?");
+        // Without chat mode it is still retried as an unusable reply.
+        let client = Script::with_results(vec![
+            Err(format!("Groq could not answer. (HTTP 400: {body}\n)")),
+            Ok(FINISH.to_string()),
+        ]);
+        let outcome = run_agent(d.path(), "hey", &client, &fast(), &mut quiet);
+        assert!(outcome.steps[0].failed);
     }
 }
