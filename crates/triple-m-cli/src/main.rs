@@ -5,11 +5,15 @@ use std::path::{Path, PathBuf};
 use anyhow::{bail, Context, Result};
 use chrono::Utc;
 use clap::{Parser, Subcommand};
+use std::sync::Arc;
 use triple_m_core::checks::{self, CheckStatus, CHECKS_FILE, DEFAULT_CHECK_TIMEOUT};
 use triple_m_core::deps::{self, HttpRegistry, RECENT_DAYS};
 use triple_m_core::rules::{self, RULES_FILE};
 use triple_m_core::snapshot::{self, DEFAULT_LIMIT_BYTES};
-use triple_m_core::{builtin_registry, check_dependencies, Backlog, Outcome};
+
+use triple_m_core::{
+    builtin_registry, check_dependencies, run_plan_blocking, Backlog, Limits, Outcome, Step,
+};
 
 #[derive(Debug, Parser)]
 #[command(
@@ -46,6 +50,15 @@ enum Command {
         /// Project folder that holds checks.toml.
         #[arg(long, default_value = ".")]
         root: PathBuf,
+    },
+
+    /// Run read-only capabilities side by side. Each argument is capability=input,
+    /// such as `dependency-check=Cargo.toml rules-check=.`. A step that finds problems
+    /// still completes: read its report. Exits 1 only if a step could not run.
+    Run {
+        /// Steps to run, each as capability=input.
+        #[arg(required = true)]
+        steps: Vec<String>,
     },
 
     /// Find lines that break a rule in rules.toml. Exits 1 if any line breaks a rule.
@@ -87,6 +100,7 @@ fn main() -> Result<()> {
         Command::CheckDeps { file } => check_deps(&file),
         Command::Checks { root } => run_checks(&root),
         Command::Rules { root } => run_rules(&root),
+        Command::Run { steps } => run_steps(&steps),
     }
 }
 
@@ -338,6 +352,41 @@ fn run_rules(root: &Path) -> Result<()> {
     }
     if !violations.is_empty() {
         bail!("{} rule violation(s) found", violations.len());
+    }
+    Ok(())
+}
+
+fn run_steps(arguments: &[String]) -> Result<()> {
+    let mut steps = Vec::new();
+    for argument in arguments {
+        let (capability, input) = argument
+            .split_once('=')
+            .with_context(|| format!("step '{argument}' must look like capability=input"))?;
+        steps.push(Step {
+            capability: capability.to_string(),
+            input: input.to_string(),
+            reason: "requested on the command line".to_string(),
+        });
+    }
+    let reports = run_plan_blocking(Arc::new(builtin_registry()), steps, Limits::default())?;
+    let mut failed = 0usize;
+    for report in &reports {
+        println!("== {} ({})", report.capability, report.input);
+        match &report.outcome {
+            Ok(text) => println!("{text}"),
+            Err(message) => {
+                failed += 1;
+                println!("FAILED: {message}");
+            }
+        }
+        println!();
+    }
+    println!(
+        "Summary: {} step(s), {failed} could not run.",
+        reports.len()
+    );
+    if failed > 0 {
+        bail!("{failed} step(s) failed");
     }
     Ok(())
 }

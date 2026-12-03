@@ -81,6 +81,19 @@ files = ["rs"]
 cargo run -p triple-m-cli -- rules --root path/to/project
 ```
 
+## Run capabilities side by side
+
+`run` runs read-only capabilities at the same time. Each step is `capability=input`:
+
+```bash
+cargo run -p triple-m-cli -- run dependency-check=Cargo.toml rules-check=path/to/project
+```
+
+- Up to 4 steps run at once, and a plan holds at most 20 steps. Each step has 60 seconds.
+- A step that finds problems still completes, so read its report. The command exits 1 only if a step could not run.
+- Every start is logged with its reason. Run with `RUST_LOG=info` to see them.
+- Only read-only capabilities are available. Checks that run commands or change files need an approval step first, and are not included yet.
+
 ## Problems
 
 The seven developer problems and their evidence are in [`problems.json`](problems.json).
