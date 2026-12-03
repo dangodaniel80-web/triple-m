@@ -69,6 +69,12 @@ pub enum CoreError {
     #[error("rules file is invalid: {0}")]
     InvalidRules(String),
 
+    #[error("a plan has {steps} steps, over the limit of {limit}")]
+    TooManySteps { steps: usize, limit: usize },
+
+    #[error("orchestration failed: {0}")]
+    Orchestration(String),
+
     #[error("snapshot is damaged or unsafe at '{0}'; nothing was restored")]
     SnapshotCorrupt(String),
 
