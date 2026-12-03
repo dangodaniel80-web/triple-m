@@ -4,12 +4,9 @@
 Run:  python3 tools/check_skill.py [repo_root]
 
 Fails (exit 1) when:
-  repo-layout      the repo holds anything outside a fixed list of top-level entries, or the plugin
-                   folder holds anything but its two manifests
-                   (this keeps out hooks, MCP servers, commands, agents and other files a Claude
-                   Code plugin could execute or load)
-  plugin-manifest  a plugin manifest has a key outside a fixed list (for example hooks or
-                   mcpServers), a plugin entry points anywhere but this repo, or the JSON is invalid
+  repo-layout      the repo holds anything outside a fixed list of top-level entries
+                   (this keeps out a plugin folder, hooks, MCP servers, commands, agents and other
+                   files a Claude Code plugin could execute or load)
   invisible-chars  any text file contains invisible formatting characters or variation selectors
   secrets          any text file contains something that looks like a common credential format
   license          the root LICENSE file is missing
@@ -19,7 +16,6 @@ Standard library only.
 
 from __future__ import annotations
 
-import json
 import os
 import re
 import sys
@@ -27,12 +23,11 @@ import unicodedata
 from pathlib import Path
 from typing import Iterator, NamedTuple
 
-PLUGIN_DIR = ".claude-plugin"
-
 # Top-level entries allowed in the repo. Anything else (hooks/, .mcp.json, commands/,
-# agents/, bin/, settings.json, ...) fails, because a Claude Code plugin can run or load it.
+# agents/, bin/, settings.json, .claude-plugin/, ...) fails, because a Claude Code plugin can run
+# or load it. triple-m is a program, not a plugin, so it has no plugin folder.
 TOP_LEVEL_ALLOWED = {
-    PLUGIN_DIR, ".github", "skills", "tools", "crates", "docs",
+    ".github", "tools", "crates", "docs",
     "README.md", "SECURITY.md", "LICENSE", ".gitignore",
     "Cargo.toml", "Cargo.lock", "problems.json", ".env.example",
 }
@@ -40,17 +35,6 @@ TOP_LEVEL_ALLOWED = {
 # against the allowlist. Note: a file listed here is still scanned for secrets, and a
 # folder listed here is not walked at all (build output in target/ is never scanned).
 TOP_LEVEL_IGNORED = {".git", ".superpowers", "target", ".triple-m", ".env"}
-PLUGIN_DIR_ALLOWED = {"plugin.json", "marketplace.json"}
-
-PLUGIN_KEYS = {
-    "$schema", "name", "displayName", "version", "description", "author",
-    "homepage", "repository", "license", "keywords",
-}
-MARKETPLACE_KEYS = {"$schema", "name", "description", "owner", "metadata", "plugins"}
-MARKETPLACE_ENTRY_KEYS = {
-    "name", "source", "description", "category", "tags", "version",
-    "author", "homepage", "repository", "license", "keywords",
-}
 
 # Variation selectors are not "format" characters but can carry hidden text the same way.
 VARIATION_SELECTOR_RANGES = ((0xFE00, 0xFE0F), (0xE0100, 0xE01EF))
@@ -62,6 +46,7 @@ SECRET_PATTERNS = (
     ("Google API key", re.compile(r"AIza[0-9A-Za-z_\-]{35}")),
     ("Anthropic API key", re.compile(r"sk-ant-[A-Za-z0-9_\-]{20,}")),
     ("OpenAI-style API key", re.compile(r"sk-[A-Za-z0-9]{32,}")),
+    ("Groq API key", re.compile(r"gsk_[A-Za-z0-9]{20,}")),
     ("Slack token", re.compile(r"xox[baprs]-[A-Za-z0-9-]{10,}")),
     ("private key", re.compile(r"-----BEGIN [A-Z ]*PRIVATE KEY-----")),
 )
@@ -115,52 +100,6 @@ def check_repo_layout(root: Path) -> list[Problem]:
         if entry in TOP_LEVEL_IGNORED or entry in TOP_LEVEL_ALLOWED:
             continue
         problems.append(Problem("repo-layout", entry, 0, "not an allowed top-level entry"))
-    plugin_dir = root / PLUGIN_DIR
-    if plugin_dir.is_dir():
-        for entry in sorted(os.listdir(plugin_dir)):
-            if entry not in PLUGIN_DIR_ALLOWED:
-                problems.append(Problem("repo-layout", "%s/%s" % (PLUGIN_DIR, entry), 0,
-                                        "only plugin.json and marketplace.json are allowed here"))
-    return problems
-
-
-def _load_json(root: Path, rel: str, problems: list[Problem]):
-    path = root / rel
-    if not path.is_file():
-        return None
-    try:
-        return json.loads(path.read_text(encoding="utf-8"))
-    except (ValueError, UnicodeDecodeError) as exc:
-        problems.append(Problem("plugin-manifest", rel, 0, "invalid JSON: %s" % exc))
-        return None
-
-
-def check_plugin_manifest(root: Path) -> list[Problem]:
-    problems: list[Problem] = []
-    plugin_rel = "%s/plugin.json" % PLUGIN_DIR
-    plugin = _load_json(root, plugin_rel, problems)
-    if plugin is not None:
-        if not isinstance(plugin, dict):
-            problems.append(Problem("plugin-manifest", plugin_rel, 0, "must be a JSON object"))
-        else:
-            for key in sorted(set(plugin) - PLUGIN_KEYS):
-                problems.append(Problem("plugin-manifest", plugin_rel, 0, "key not allowed: %s" % key))
-    market_rel = "%s/marketplace.json" % PLUGIN_DIR
-    market = _load_json(root, market_rel, problems)
-    if market is not None:
-        if not isinstance(market, dict):
-            problems.append(Problem("plugin-manifest", market_rel, 0, "must be a JSON object"))
-            return problems
-        for key in sorted(set(market) - MARKETPLACE_KEYS):
-            problems.append(Problem("plugin-manifest", market_rel, 0, "key not allowed: %s" % key))
-        for entry in market.get("plugins") or []:
-            if not isinstance(entry, dict):
-                problems.append(Problem("plugin-manifest", market_rel, 0, "plugin entry must be an object"))
-                continue
-            for key in sorted(set(entry) - MARKETPLACE_ENTRY_KEYS):
-                problems.append(Problem("plugin-manifest", market_rel, 0, "plugin entry key not allowed: %s" % key))
-            if entry.get("source") != "./":
-                problems.append(Problem("plugin-manifest", market_rel, 0, 'plugin source must be "./" (this repo)'))
     return problems
 
 
@@ -205,7 +144,6 @@ def check_repo(root: Path) -> list[Problem]:
     for check in (
         check_license,
         check_repo_layout,
-        check_plugin_manifest,
         check_invisible_chars,
         check_secrets,
     ):

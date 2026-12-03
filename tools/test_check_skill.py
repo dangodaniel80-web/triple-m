@@ -4,7 +4,6 @@ Every secret-like or invisible string is built at runtime, so this file never
 trips the checker it tests.
 """
 
-import json
 import sys
 import tempfile
 import unittest
@@ -22,19 +21,7 @@ class CheckSkillTests(unittest.TestCase):
         self._tmp = tempfile.TemporaryDirectory()
         self.root = Path(self._tmp.name)
         (self.root / "README.md").write_text("# Readme\nline two\n", encoding="utf-8")
-        self.plugin_dir = self.root / ".claude-plugin"
-        self.plugin_dir.mkdir()
-        self.write_json(".claude-plugin/plugin.json", {
-            "name": "triple-m", "version": "1.0.0", "description": "d", "license": "MIT",
-        })
-        self.write_json(".claude-plugin/marketplace.json", {
-            "name": "triple-m", "owner": {"name": "o"},
-            "plugins": [{"name": "triple-m", "source": "./", "description": "d"}],
-        })
         (self.root / "LICENSE").write_text("MIT License\n\nCopyright (c) 2026 o\n", encoding="utf-8")
-
-    def write_json(self, rel, data):
-        (self.root / rel).write_text(json.dumps(data), encoding="utf-8")
 
     def tearDown(self):
         self._tmp.cleanup()
@@ -93,6 +80,10 @@ class CheckSkillTests(unittest.TestCase):
         (self.root / "notes.txt").write_text("key=" + "AIza" + "b" * 35 + "\n", encoding="utf-8")
         self.assertIn("secrets", self.rules())
 
+    def test_groq_key_fails(self):
+        (self.root / "notes.txt").write_text("key=" + "gsk_" + "c" * 40 + "\n", encoding="utf-8")
+        self.assertIn("secrets", self.rules())
+
     def test_private_key_fails(self):
         (self.root / "id.txt").write_text(
             "-----BEGIN " + "RSA PRIVATE KEY-----\nabc\n", encoding="utf-8"
@@ -115,8 +106,10 @@ class CheckSkillTests(unittest.TestCase):
         (self.root / "commands" / "x.md").write_text("# x\n", encoding="utf-8")
         self.assertIn("repo-layout", self.rules())
 
-    def test_extra_file_in_plugin_dir_fails(self):
-        (self.plugin_dir / "hooks.json").write_text("{}", encoding="utf-8")
+    def test_plugin_folder_is_not_allowed(self):
+        # triple-m is a program, not a plugin, so a plugin folder fails the layout check.
+        (self.root / ".claude-plugin").mkdir()
+        (self.root / ".claude-plugin" / "plugin.json").write_text("{}", encoding="utf-8")
         self.assertIn("repo-layout", self.rules())
 
     def test_workspace_entries_are_allowed(self):
@@ -146,34 +139,6 @@ class CheckSkillTests(unittest.TestCase):
         found = [p.rule for p in check_skill.check_repo(self.root)]
         self.assertNotIn("repo-layout", found)
         self.assertIn("secrets", found)
-
-    # --- plugin-manifest ---
-
-    def test_plugin_json_hooks_key_fails(self):
-        self.write_json(".claude-plugin/plugin.json", {"name": "triple-m", "hooks": "./h.json"})
-        self.assertIn("plugin-manifest", self.rules())
-
-    def test_plugin_json_mcp_servers_key_fails(self):
-        self.write_json(".claude-plugin/plugin.json", {"name": "triple-m", "mcpServers": {}})
-        self.assertIn("plugin-manifest", self.rules())
-
-    def test_marketplace_entry_unknown_key_fails(self):
-        self.write_json(".claude-plugin/marketplace.json", {
-            "name": "triple-m", "owner": {"name": "o"},
-            "plugins": [{"name": "triple-m", "source": "./", "hooks": {}}],
-        })
-        self.assertIn("plugin-manifest", self.rules())
-
-    def test_marketplace_remote_source_fails(self):
-        self.write_json(".claude-plugin/marketplace.json", {
-            "name": "triple-m", "owner": {"name": "o"},
-            "plugins": [{"name": "triple-m", "source": {"source": "github", "repo": "x/y"}}],
-        })
-        self.assertIn("plugin-manifest", self.rules())
-
-    def test_invalid_json_manifest_fails(self):
-        (self.plugin_dir / "plugin.json").write_text("{not json", encoding="utf-8")
-        self.assertIn("plugin-manifest", self.rules())
 
     # --- license ---
 
