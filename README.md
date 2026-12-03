@@ -94,6 +94,20 @@ cargo run -p triple-m-cli -- run dependency-check=Cargo.toml rules-check=path/to
 - Every start is logged with its reason. Run with `RUST_LOG=info` to see them.
 - Only read-only capabilities are available. Checks that run commands or change files need an approval step first, and are not included yet.
 
+## Review a change with a model
+
+`review` sends the uncommitted change in a git repository to a model and prints its review.
+
+```bash
+cargo run -p triple-m-cli -- review --root path/to/repo
+```
+
+- **Ollama is the default.** It runs on your machine and is free. Install it from https://ollama.com, then run `ollama pull llama3.2`. Set `OLLAMA_MODEL` to use another model.
+- **Anthropic is optional and paid.** Set `TRIPLE_M_PROVIDER=anthropic` and `ANTHROPIC_API_KEY`, which you get from the Claude Console. The key is read from the environment or `.env` only, and is never printed.
+- Credentials are removed from the diff before it is sent. The diff is capped at 200 KB.
+- The command says which provider receives the diff before it sends anything. The review names that provider.
+- Settings can go in a `.env` file in the folder you run the command from. Copy `.env.example` to start.
+
 ## Problems
 
 The seven developer problems and their evidence are in [`problems.json`](problems.json).
