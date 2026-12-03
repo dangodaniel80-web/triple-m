@@ -7,6 +7,9 @@ use chrono::Utc;
 use clap::{Parser, Subcommand};
 use std::sync::Arc;
 use std::time::Duration;
+use triple_m_core::agent::{
+    run_agent, AgentConfig, AgentEvent, DEFAULT_GOAL, MAX_AGENT_STEPS, TOOLS,
+};
 use triple_m_core::checks::{self, CheckStatus, CHECKS_FILE, DEFAULT_CHECK_TIMEOUT};
 use triple_m_core::deps::{self, HttpRegistry, RECENT_DAYS};
 use triple_m_core::rules::{self, RULES_FILE};
@@ -71,6 +74,19 @@ enum Command {
         root: PathBuf,
     },
 
+    /// Run the investigator agent: you give it a goal, and a model decides step by step which
+    /// read-only tool to use (changed files, the diff, written rules, the pattern rules, a
+    /// dependency file) before it writes a report. It cannot edit, delete or run anything.
+    /// What it reads is sent to the model, with credentials removed first.
+    Agent {
+        /// Git repository to investigate.
+        #[arg(long, default_value = ".")]
+        root: PathBuf,
+        /// What the agent should find out.
+        #[arg(long, default_value = DEFAULT_GOAL)]
+        goal: String,
+    },
+
     /// Explain the uncommitted change to a reviewer: a short summary and what to check first. The
     /// change is sent to the model, with credentials removed first. New files not yet added to
     /// git are listed by name only and never read.
@@ -132,6 +148,7 @@ fn main() -> Result<()> {
         Command::Rules { root } => run_rules(&root),
         Command::Run { steps } => run_steps(&steps),
         Command::Review { root } => run_review(&root),
+        Command::Agent { root, goal } => run_agent_command(&root, &goal),
         Command::Explain { root } => run_explain(&root),
         Command::RulesReview { root } => run_rules_review(&root),
     }
@@ -438,6 +455,90 @@ fn run_review(root: &Path) -> Result<()> {
         root,
         "review command",
     )
+}
+
+fn run_agent_command(root: &Path, goal: &str) -> Result<()> {
+    let client = client_from_settings(|key| std::env::var(key).ok())?;
+    let provider = client.provider().to_string();
+    println!("Investigator agent, using {provider}.");
+    println!("Goal: {goal}");
+    println!(
+        "It decides for itself which of these tools to use, up to {MAX_AGENT_STEPS} steps, then writes a report:"
+    );
+    for (name, what) in TOOLS {
+        println!("  {name}: {what}");
+    }
+    println!(
+        "It can only read. It cannot edit, delete, run or install anything. What it reads is sent to {provider}: the uncommitted change in {} and your written rules, with credentials removed first. If it checks a dependency file, package names may be looked up on crates.io, npm or PyPI.",
+        root.display()
+    );
+    if provider == "groq" {
+        println!("Groq's free tier has a rate limit, so a run can take a few minutes.");
+    }
+    println!();
+
+    let mut show = |event: &AgentEvent| {
+        match event {
+            AgentEvent::Decided {
+                number,
+                tool,
+                input,
+                reason,
+            } => {
+                let target = if input.is_empty() {
+                    String::new()
+                } else {
+                    format!(" {input}")
+                };
+                println!("Step {number}: {tool}{target}");
+                if !reason.is_empty() {
+                    println!("  why: {reason}");
+                }
+            }
+            AgentEvent::Observed { bytes, failed, .. } => {
+                if *failed {
+                    println!("  result: the tool refused or failed ({bytes} bytes sent back)");
+                } else {
+                    println!("  result: {bytes} bytes read");
+                }
+            }
+            AgentEvent::Invalid { number, problem } => {
+                println!("Step {number}: the model's reply could not be used ({problem})");
+            }
+            AgentEvent::Waiting { seconds } => {
+                println!("  waiting {seconds}s for the free tier's limit to reset...");
+            }
+            AgentEvent::Finalising => {
+                println!("Out of steps. Asking for the final report.");
+            }
+        }
+        let _ = std::io::Write::flush(&mut std::io::stdout());
+    };
+    let outcome = run_agent(
+        root,
+        goal,
+        client.as_ref(),
+        &AgentConfig::default(),
+        &mut show,
+    );
+
+    println!();
+    println!("Report:");
+    println!("{}", outcome.report.trim());
+    println!();
+    println!(
+        "{} step(s), {} model call(s), {} credential(s) removed.",
+        outcome.steps.len(),
+        outcome.model_calls,
+        outcome.credentials_removed
+    );
+    if !outcome.finished {
+        if let Some(note) = &outcome.note {
+            println!("The agent did not finish on its own: {note}");
+        }
+        bail!("the agent stopped before it finished");
+    }
+    Ok(())
 }
 
 fn run_explain(root: &Path) -> Result<()> {
