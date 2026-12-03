@@ -168,7 +168,9 @@ enum Command {
 
 fn main() -> Result<()> {
     // Settings and keys may come from a .env file in the folder the command runs in.
-    let _ = dotenvy::dotenv();
+    // Only the .env in the folder you run from. `dotenvy::dotenv()` would also search parent
+    // folders, so a file you never saw could change your settings.
+    let _ = dotenvy::from_path(".env");
     init_tracing();
     let cli = Cli::parse();
     let command = cli.command.unwrap_or(Command::Chat {
@@ -468,7 +470,7 @@ fn run_steps(arguments: &[String]) -> Result<()> {
     for report in &reports {
         println!("== {} ({})", report.capability, report.input);
         match &report.outcome {
-            Ok(text) => println!("{text}"),
+            Ok(text) => println!("{}", triple_m_core::secrets::strip_controls(text)),
             Err(message) => {
                 failed += 1;
                 println!("FAILED: {message}");
@@ -694,7 +696,10 @@ fn run_agent_command(
 
     println!();
     println!("Report:");
-    println!("{}", outcome.report.trim());
+    println!(
+        "{}",
+        triple_m_core::secrets::strip_controls(outcome.report.trim())
+    );
     println!();
     println!(
         "{} step(s), {} model call(s), {} credential(s) removed.",
@@ -775,7 +780,7 @@ fn run_model_step(capability: Box<dyn Capability>, root: &Path, reason: &str) ->
     match &reports[0].outcome {
         Ok(text) => {
             println!();
-            println!("{text}");
+            println!("{}", triple_m_core::secrets::strip_controls(text));
             Ok(())
         }
         Err(message) => bail!("{id} failed: {message}"),

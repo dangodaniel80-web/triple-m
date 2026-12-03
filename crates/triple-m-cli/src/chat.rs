@@ -304,7 +304,7 @@ fn run_goal(
     // A plain answer, with no tool used, is shown as a chat message.
     if outcome.steps.is_empty() && outcome.finished {
         println!();
-        for line in outcome.report.trim().lines() {
+        for line in triple_m_core::secrets::strip_controls(outcome.report.trim()).lines() {
             println!("  {} {line}", "▌".with(accent()).bold());
         }
         println!();
@@ -315,7 +315,7 @@ fn run_goal(
     rule();
     println!("  {}", "Report".bold().with(accent()));
     println!();
-    for line in outcome.report.trim().lines() {
+    for line in triple_m_core::secrets::strip_controls(outcome.report.trim()).lines() {
         println!("  {line}");
     }
     println!();

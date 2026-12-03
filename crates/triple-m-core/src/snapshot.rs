@@ -23,7 +23,20 @@ const STORE: &str = ".triple-m/snapshots";
 const MANIFEST: &str = "manifest.json";
 const SCHEMA_VERSION: u32 = 1;
 /// Never copied, at any depth: git data, build output, snapshots, and the local secrets file.
-const SKIPPED_DIRS: &[&str] = &[".git", "target", ".triple-m"];
+/// Folders of downloaded or built files that a package manager can recreate are skipped too:
+/// copying them would fill the disk and stop the snapshot from being taken at all.
+const SKIPPED_DIRS: &[&str] = &[
+    ".git",
+    "target",
+    ".triple-m",
+    "node_modules",
+    ".venv",
+    "venv",
+    "__pycache__",
+];
+/// The most snapshots one project may hold. Each one is a full copy, so an unattended caller
+/// cannot fill the disk by taking them forever.
+pub const MAX_SNAPSHOTS: usize = 50;
 const SKIPPED_FILES: &[&str] = &[".env"];
 
 /// One file in a snapshot.
@@ -69,6 +82,9 @@ pub fn create(root: &Path, id: &str, limit_bytes: u64) -> Result<Manifest, CoreE
     let dir = snapshot_dir(root, id)?;
     if dir.exists() {
         return Err(CoreError::SnapshotExists(id.to_string()));
+    }
+    if list(root)?.len() >= MAX_SNAPSHOTS {
+        return Err(CoreError::SnapshotLimit(MAX_SNAPSHOTS));
     }
     let sources = collect_files(root)?;
     let total: u64 = sources.iter().map(|(_, _, bytes)| *bytes).sum();
@@ -166,6 +182,11 @@ pub fn restore(root: &Path, id: &str, apply: bool) -> Result<RestorePlan, CoreEr
     }
 
     if apply {
+        // Check every destination first, so a bad one stops the restore before any file is
+        // written. Writing through a symbolic link would change a file outside the project.
+        for (_, live) in &copies {
+            refuse_links(root, live)?;
+        }
         for (stored, live) in &copies {
             if let Some(parent) = live.parent() {
                 fs::create_dir_all(parent).map_err(|e| io_err(parent, e))?;
@@ -175,6 +196,24 @@ pub fn restore(root: &Path, id: &str, apply: bool) -> Result<RestorePlan, CoreEr
         tracing::info!(snapshot = id, written = copies.len(), "snapshot restored");
     }
     Ok(plan)
+}
+
+/// Fails if `live`, or any folder between `root` and it, is a symbolic link.
+fn refuse_links(root: &Path, live: &Path) -> Result<(), CoreError> {
+    let rel = live.strip_prefix(root).unwrap_or(live);
+    let mut current = root.to_path_buf();
+    for part in rel.components() {
+        current.push(part);
+        if let Ok(meta) = fs::symlink_metadata(&current) {
+            if meta.file_type().is_symlink() {
+                return Err(CoreError::SnapshotCorrupt(format!(
+                    "{} is a symbolic link, so it will not be written through",
+                    current.display()
+                )));
+            }
+        }
+    }
+    Ok(())
 }
 
 fn snapshot_dir(root: &Path, id: &str) -> Result<PathBuf, CoreError> {
@@ -203,7 +242,23 @@ fn checked_relative_path(path: &str) -> Result<PathBuf, CoreError> {
     let mut out = PathBuf::new();
     for component in Path::new(path).components() {
         match component {
-            Component::Normal(part) => out.push(part),
+            Component::Normal(part) => {
+                // A snapshot never holds these, so a manifest that names one was not made by
+                // triple-m. Refusing them stops a planted snapshot from writing git hooks or
+                // the secrets file. A colon or a trailing dot or space can name something else
+                // on Windows, such as a stream of another file.
+                let name = part.to_string_lossy();
+                let lower = name.to_ascii_lowercase();
+                let trimmed = lower.trim_end_matches(['.', ' ']);
+                if SKIPPED_DIRS.contains(&trimmed)
+                    || SKIPPED_FILES.contains(&trimmed)
+                    || name.contains(':')
+                    || trimmed.len() != lower.len()
+                {
+                    return Err(CoreError::SnapshotCorrupt(path.to_string()));
+                }
+                out.push(part);
+            }
             _ => return Err(CoreError::SnapshotCorrupt(path.to_string())),
         }
     }
@@ -459,5 +514,80 @@ mod tests {
         let dir = TempDir::new().unwrap();
         let err = restore(dir.path(), "nope", false).unwrap_err();
         assert!(matches!(err, CoreError::SnapshotNotFound(_)));
+    }
+
+    /// Makes a snapshot of one file, then renames that file inside the manifest and the store,
+    /// as a planted snapshot would.
+    fn plant(dir: &TempDir, fake_path: &str) {
+        write(dir.path(), "a.txt", "hello");
+        create(dir.path(), "snap-x", DEFAULT_LIMIT_BYTES).unwrap();
+        let store = dir.path().join(".triple-m/snapshots/snap-x");
+        let target = store.join(fake_path);
+        fs::create_dir_all(target.parent().unwrap()).unwrap();
+        fs::copy(store.join("a.txt"), &target).unwrap();
+        let manifest = store.join("manifest.json");
+        let text = fs::read_to_string(&manifest)
+            .unwrap()
+            .replace("a.txt", fake_path);
+        fs::write(manifest, text).unwrap();
+    }
+
+    #[test]
+    fn a_planted_snapshot_cannot_write_git_hooks_or_the_secrets_file() {
+        for bad in [
+            ".git/hooks/pre-commit",
+            ".env",
+            "sub/.git/config",
+            ".triple-m/x",
+            "a.txt:stream",
+            "a.txt.",
+        ] {
+            let dir = TempDir::new().unwrap();
+            plant(&dir, bad);
+            let err = restore(dir.path(), "snap-x", true).unwrap_err();
+            assert!(matches!(err, CoreError::SnapshotCorrupt(_)), "{bad}: {err}");
+            assert!(
+                !dir.path().join(bad).exists() || bad == "a.txt.",
+                "{bad} was written"
+            );
+        }
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn restore_does_not_write_through_a_symbolic_link() {
+        let dir = TempDir::new().unwrap();
+        let outside = TempDir::new().unwrap();
+        write(dir.path(), "a.txt", "hello");
+        create(dir.path(), "snap-1", DEFAULT_LIMIT_BYTES).unwrap();
+        fs::remove_file(dir.path().join("a.txt")).unwrap();
+        let victim = outside.path().join("victim.txt");
+        fs::write(&victim, "original").unwrap();
+        std::os::unix::fs::symlink(&victim, dir.path().join("a.txt")).unwrap();
+        assert!(restore(dir.path(), "snap-1", true).is_err());
+        assert_eq!(fs::read_to_string(&victim).unwrap(), "original");
+
+        // A link in a folder on the way counts too.
+        let dir2 = TempDir::new().unwrap();
+        write(dir2.path(), "sub/b.txt", "hello");
+        create(dir2.path(), "snap-2", DEFAULT_LIMIT_BYTES).unwrap();
+        fs::remove_dir_all(dir2.path().join("sub")).unwrap();
+        std::os::unix::fs::symlink(outside.path(), dir2.path().join("sub")).unwrap();
+        assert!(restore(dir2.path(), "snap-2", true).is_err());
+        assert!(!outside.path().join("b.txt").exists());
+    }
+
+    #[test]
+    fn snapshots_skip_downloaded_folders_and_are_capped_in_number() {
+        let dir = TempDir::new().unwrap();
+        write(dir.path(), "a.txt", "hello");
+        write(dir.path(), "node_modules/pkg/index.js", "big");
+        let manifest = create(dir.path(), "snap-1", DEFAULT_LIMIT_BYTES).unwrap();
+        assert_eq!(manifest.files.len(), 1);
+        for i in 2..=MAX_SNAPSHOTS {
+            create(dir.path(), &format!("snap-{i}"), DEFAULT_LIMIT_BYTES).unwrap();
+        }
+        let err = create(dir.path(), "one-too-many", DEFAULT_LIMIT_BYTES).unwrap_err();
+        assert!(matches!(err, CoreError::SnapshotLimit(_)));
     }
 }
