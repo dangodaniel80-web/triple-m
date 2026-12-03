@@ -119,6 +119,34 @@ class CheckSkillTests(unittest.TestCase):
         (self.plugin_dir / "hooks.json").write_text("{}", encoding="utf-8")
         self.assertIn("repo-layout", self.rules())
 
+    def test_workspace_entries_are_allowed(self):
+        (self.root / "crates" / "core" / "src").mkdir(parents=True)
+        (self.root / "crates" / "core" / "src" / "lib.rs").write_text("//! x\n", encoding="utf-8")
+        (self.root / "docs").mkdir()
+        (self.root / "docs" / "prd.md").write_text("# PRD\n", encoding="utf-8")
+        (self.root / "Cargo.toml").write_text("[workspace]\n", encoding="utf-8")
+        (self.root / "Cargo.lock").write_text("version = 4\n", encoding="utf-8")
+        (self.root / "problems.json").write_text("{}", encoding="utf-8")
+        (self.root / ".env.example").write_text("ANTHROPIC_API_KEY=\n", encoding="utf-8")
+        self.assertNotIn("repo-layout", self.rules())
+
+    def test_build_output_is_ignored(self):
+        # target/ is created by cargo build. Its contents are never walked, so a build
+        # artifact cannot trip the checker.
+        (self.root / "target" / "debug").mkdir(parents=True)
+        (self.root / "target" / "debug" / "x.txt").write_text(
+            "token " + "ghp_" + "a" * 36 + "\n", encoding="utf-8"
+        )
+        self.assertEqual(check_skill.check_repo(self.root), [])
+
+    def test_dotenv_is_not_a_layout_problem_but_is_scanned(self):
+        # A local .env is git-ignored, so it is not an unknown entry. It is still scanned,
+        # so a real key left in it is reported.
+        (self.root / ".env").write_text("KEY=" + "sk-ant-" + "x" * 30 + "\n", encoding="utf-8")
+        found = [p.rule for p in check_skill.check_repo(self.root)]
+        self.assertNotIn("repo-layout", found)
+        self.assertIn("secrets", found)
+
     # --- plugin-manifest ---
 
     def test_plugin_json_hooks_key_fails(self):

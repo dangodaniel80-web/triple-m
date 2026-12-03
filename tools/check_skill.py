@@ -32,11 +32,14 @@ PLUGIN_DIR = ".claude-plugin"
 # Top-level entries allowed in the repo. Anything else (hooks/, .mcp.json, commands/,
 # agents/, bin/, settings.json, ...) fails, because a Claude Code plugin can run or load it.
 TOP_LEVEL_ALLOWED = {
-    PLUGIN_DIR, ".github", "skills", "tools",
+    PLUGIN_DIR, ".github", "skills", "tools", "crates", "docs",
     "README.md", "SECURITY.md", "LICENSE", ".gitignore",
+    "Cargo.toml", "Cargo.lock", "problems.json", ".env.example",
 }
-# Local-only, git-ignored folders that are never published.
-TOP_LEVEL_IGNORED = {".git", ".superpowers"}
+# Local-only, git-ignored entries that are never published. Their names are not checked
+# against the allowlist. Note: a file listed here is still scanned for secrets, and a
+# folder listed here is not walked at all (build output in target/ is never scanned).
+TOP_LEVEL_IGNORED = {".git", ".superpowers", "target", ".triple-m", ".env"}
 PLUGIN_DIR_ALLOWED = {"plugin.json", "marketplace.json"}
 
 PLUGIN_KEYS = {
