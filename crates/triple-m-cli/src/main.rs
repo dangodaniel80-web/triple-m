@@ -36,6 +36,15 @@ struct Cli {
 
 #[derive(Debug, Subcommand)]
 enum Command {
+    /// Run as an MCP server on standard input and output, so Claude Code and other AI tools can
+    /// use triple-m's checks and reviews. The tools cannot edit or delete project files or run
+    /// project commands. Do not type into it: it is started by the tool that uses it.
+    Mcp {
+        /// The one project folder the tools work on.
+        #[arg(long, default_value = ".")]
+        root: PathBuf,
+    },
+
     /// Open the interactive screen: type a goal and watch the autonomous agent work on it.
     /// This is also what runs when you type `triple-m` with no command.
     Chat {
@@ -86,10 +95,10 @@ enum Command {
     },
 
     /// Run the agent: you give it a goal, and a model decides step by step which tool to use
-    /// before it writes a report. By default it can only read. With --allow-changes it can also
-    /// edit, delete, run commands and install, and asks you before each change. With
-    /// --autonomous it does so without asking. A snapshot is taken before the first change.
-    /// What it reads is sent to the model, with credentials removed first.
+    /// before it writes a report. By default it is autonomous: it can edit, delete, run commands
+    /// and install without asking. A snapshot is taken before the first change. Use --ask to be
+    /// asked before each change, or --read-only to let it look only. What it reads is sent to the
+    /// model, with credentials removed first.
     Agent {
         /// Git repository to investigate.
         #[arg(long, default_value = ".")]
@@ -97,11 +106,14 @@ enum Command {
         /// What the agent should find out.
         #[arg(long, default_value = DEFAULT_GOAL)]
         goal: String,
-        /// Let the agent edit, delete, run commands and install, asking you before each change.
+        /// Ask before each change instead of acting on its own.
+        #[arg(long, visible_alias = "allow-changes", conflicts_with = "read_only")]
+        ask: bool,
+        /// Let the agent look only: no edits, deletes, commands or installs.
         #[arg(long)]
-        allow_changes: bool,
-        /// Like --allow-changes, but without asking before each change. You confirm once.
-        #[arg(long, conflicts_with = "allow_changes")]
+        read_only: bool,
+        /// Kept so older commands still work. Autonomous is already the default.
+        #[arg(long, hide = true)]
         autonomous: bool,
         /// The most steps the agent may take.
         #[arg(long)]
@@ -164,6 +176,7 @@ fn main() -> Result<()> {
     });
     match command {
         Command::Chat { root } => chat::run(root),
+        Command::Mcp { root } => run_mcp(root),
         Command::List => list(),
         Command::Snapshot { root } => take_snapshot(&root),
         Command::Snapshots { root } => show_snapshots(&root),
@@ -176,10 +189,11 @@ fn main() -> Result<()> {
         Command::Agent {
             root,
             goal,
-            allow_changes,
-            autonomous,
+            ask,
+            read_only,
+            autonomous: _,
             max_steps,
-        } => run_agent_command(&root, &goal, allow_changes, autonomous, max_steps),
+        } => run_agent_command(&root, &goal, ask, !ask && !read_only, max_steps),
         Command::Explain { root } => run_explain(&root),
         Command::RulesReview { root } => run_rules_review(&root),
     }
@@ -488,6 +502,34 @@ fn run_review(root: &Path) -> Result<()> {
     )
 }
 
+/// Serves MCP on standard input and output until the caller closes the input. Only protocol
+/// messages go to standard output; everything else goes to standard error.
+fn run_mcp(root: PathBuf) -> Result<()> {
+    use std::io::{BufRead, Write};
+    if !root.is_dir() {
+        bail!("the folder {} does not exist.", root.display());
+    }
+    let root = root.canonicalize()?;
+    let server = triple_m_core::mcp::Server::new(
+        root.clone(),
+        Box::new(|| client_from_settings(|key| std::env::var(key).ok())),
+    );
+    eprintln!("triple-m MCP server ready for {}", root.display());
+    let stdin = std::io::stdin();
+    let mut stdout = std::io::stdout();
+    for line in stdin.lock().lines() {
+        let line = line?;
+        if line.trim().is_empty() {
+            continue;
+        }
+        if let Some(reply) = server.handle_line(&line) {
+            writeln!(stdout, "{reply}")?;
+            stdout.flush()?;
+        }
+    }
+    Ok(())
+}
+
 /// Reads one line from the keyboard, or None when there is no keyboard input to read.
 fn read_answer() -> Option<String> {
     let mut line = String::new();
@@ -560,16 +602,10 @@ fn run_agent_command(
 
     if autonomous {
         println!();
-        println!("AUTONOMOUS MODE: it will make changes WITHOUT asking you each time.");
-        print!("Type yes to allow that, anything else to stop: ");
-        let _ = std::io::Write::flush(&mut std::io::stdout());
-        if read_answer().as_deref() != Some("yes") {
-            println!("Not confirmed. Nothing was run.");
-            return Ok(());
-        }
+        println!("AUTONOMOUS: it will make changes without asking. Use --ask to be asked, or --read-only to stop it changing anything.");
     } else if allow_changes && !std::io::stdin().is_terminal() {
         println!();
-        println!("There is no keyboard to ask you on, so every change will be refused. Run it in a terminal, or use --autonomous.");
+        println!("There is no keyboard to ask you on, so every change will be refused. Run it in a terminal, or leave out --ask.");
     }
     println!();
 

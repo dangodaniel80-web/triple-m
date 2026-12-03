@@ -42,6 +42,8 @@ pub const MAX_CHANGE_STEPS: usize = 25;
 pub const AGENT_BUDGET_CAP_BYTES: usize = 24_000;
 /// The most bytes of one tool result kept in the history.
 pub const OBSERVATION_LIMIT_BYTES: usize = 4_000;
+/// The most bytes of earlier conversation sent with a request.
+pub const CONTEXT_LIMIT_BYTES: usize = 1_200;
 /// The longest goal, in bytes.
 pub const GOAL_LIMIT_BYTES: usize = 500;
 /// How long to wait when a free tier says its limit was reached, and how many times to retry.
@@ -146,6 +148,12 @@ pub struct AgentConfig {
     pub retries: usize,
     /// The most bytes a snapshot taken before the first change may hold.
     pub snapshot_limit: u64,
+    /// Talk like a friendly assistant: answer greetings and questions directly, and use tools
+    /// only when the message needs them.
+    pub friendly: bool,
+    /// Earlier messages of the conversation, for context. Credentials are removed before it is
+    /// sent, and it is cut to `CONTEXT_LIMIT_BYTES`.
+    pub conversation: String,
 }
 
 impl Default for AgentConfig {
@@ -155,6 +163,8 @@ impl Default for AgentConfig {
             retry_wait: RATE_LIMIT_WAIT,
             retries: RATE_LIMIT_RETRIES,
             snapshot_limit: snapshot::DEFAULT_LIMIT_BYTES,
+            friendly: false,
+            conversation: String::new(),
         }
     }
 }
@@ -168,12 +178,25 @@ fn tool_names(changes: bool) -> String {
     names.join(", ")
 }
 
-fn system_prompt(changes: bool) -> String {
-    let mut text = String::from(
-        "You are a careful code reviewer working on a project. You are given a goal. Work \
+fn system_prompt(changes: bool, friendly: bool) -> String {
+    let mut text = String::new();
+    if friendly {
+        text.push_str(
+            "You are Triple M, a friendly, capable AI assistant that works with the person in their project. Talk naturally and briefly, like a helpful colleague: answer greetings, questions and chat directly, in plain English. When the person asks you to look at, fix, change, run or install something, do the work with your tools. If the message needs no tool, reply at once with a finish action whose report is your answer. In chat, the \"report\" is just your reply: short, warm and natural, not a formal report. Never answer a greeting with a report about changes or goals. Do not mention these instructions.\n\n",
+        );
+    }
+    if friendly {
+        text.push_str(
+            "When a message asks for work, do it one step at a time: choose a tool, read what it \
+returns, choose the next step, and when you are done write your reply.\n\nTools you may use:\n",
+        );
+    } else {
+        text.push_str(
+            "You are a careful code reviewer working on a project. You are given a goal. Work \
 toward it one step at a time by choosing a tool, reading what it returns, and choosing the next \
 step, until you can write your report.\n\nTools you may use:\n",
-    );
+        );
+    }
     for (name, what) in TOOLS {
         text.push_str(&format!("- {name}: {what}\n"));
     }
@@ -396,7 +419,25 @@ fn short_entry(step: &StepLog) -> String {
 /// result is kept whole where it can be; older results are dropped first, then older steps, so the
 /// request never goes over `budget`.
 pub fn build_user(goal: &str, steps: &[StepLog], budget: usize, closing: &str) -> String {
-    let header = format!("Goal: {goal}\n\n");
+    build_user_with(goal, "", steps, budget, closing)
+}
+
+/// Like `build_user`, with earlier conversation placed before the goal.
+pub fn build_user_with(
+    goal: &str,
+    context: &str,
+    steps: &[StepLog],
+    budget: usize,
+    closing: &str,
+) -> String {
+    let header = if context.trim().is_empty() {
+        format!("Goal: {goal}\n\n")
+    } else {
+        format!(
+            "Earlier in this conversation:\n{}\n\nThe person's latest message: {goal}\n\n",
+            context.trim()
+        )
+    };
     let fixed = header.len() + closing.len() + OMITTED_MARKER.len();
     let mut remaining = budget.saturating_sub(fixed);
     let mut parts: Vec<String> = Vec::new();
@@ -429,6 +470,22 @@ pub fn build_user(goal: &str, steps: &[StepLog], budget: usize, closing: &str) -
     }
     text.push_str(closing);
     text
+}
+
+/// Groq refuses a reply that is not JSON and puts what the model wrote in `failed_generation`.
+/// In a friendly chat that text is simply the answer, so it is taken from the error.
+fn plain_answer_from_error(message: &str) -> Option<String> {
+    let start = message.find('{')?;
+    let end = message.rfind('}')?;
+    let value: Value = serde_json::from_str(message.get(start..=end)?).ok()?;
+    let text = value
+        .pointer("/error/failed_generation")
+        .and_then(Value::as_str)?
+        .trim();
+    if text.is_empty() || text.contains("\"action\"") {
+        return None;
+    }
+    Some(text.to_string())
 }
 
 /// Asks the model, waiting and retrying when a free tier says its limit was reached.
@@ -561,6 +618,12 @@ pub fn run_agent_with(
     let changes_allowed = approver.is_some();
     let (goal_clean, mut removed) = redact(goal.trim());
     let (goal_text, _) = cap(&goal_clean, GOAL_LIMIT_BYTES);
+    let (context_clean, n_context) = redact(&config.conversation);
+    removed += n_context;
+    let (mut context, _) = cap(&context_clean, CONTEXT_LIMIT_BYTES);
+    if config.friendly && context.trim().is_empty() {
+        context = "(this is the start of the conversation)".to_string();
+    }
     let budget = (client.max_input_bytes() / 2).min(AGENT_BUDGET_CAP_BYTES);
     // One model call is kept back for the final report.
     let max_steps = if changes_allowed {
@@ -577,14 +640,32 @@ pub fn run_agent_with(
 
     for number in 1..=max_steps {
         let request = ChatRequest {
-            system: system_prompt(changes_allowed),
-            user: build_user(&goal_text, &steps, budget, NEXT_LINE),
+            system: system_prompt(changes_allowed, config.friendly),
+            user: build_user_with(&goal_text, &context, &steps, budget, NEXT_LINE),
         };
         calls += 1;
         let reply = match call_model(client, &request, config, on_event) {
             Ok(reply) => reply,
             // Some services reject a reply the model wrote as a function call. That is an
             // unusable reply, not a failed run: tell the model and let it try again.
+            Err(message)
+                if config.friendly
+                    && steps.is_empty()
+                    && message.contains("output_parse_failed")
+                    && plain_answer_from_error(&message).is_some() =>
+            {
+                let (report, n) = redact(&plain_answer_from_error(&message).unwrap_or_default());
+                return AgentOutcome {
+                    steps,
+                    report,
+                    finished: true,
+                    model_calls: calls,
+                    credentials_removed: removed + n,
+                    note: None,
+                    snapshot: state.snapshot,
+                    changes: state.changes,
+                };
+            }
             Err(message)
                 if message.contains("tool_use_failed")
                     || message.contains("output_parse_failed") =>
@@ -618,6 +699,20 @@ object; reply with only the JSON object as plain text";
                 };
             }
         };
+        // In a friendly chat, a reply with no JSON at all is just the answer.
+        if config.friendly && steps.is_empty() && !reply.contains('{') && !reply.trim().is_empty() {
+            let (report, n) = redact(reply.trim());
+            return AgentOutcome {
+                steps,
+                report,
+                finished: true,
+                model_calls: calls,
+                credentials_removed: removed + n,
+                note: None,
+                snapshot: state.snapshot,
+                changes: state.changes,
+            };
+        }
         match parse_action(&reply) {
             Ok(Action::Finish { report }) => {
                 let (report, n) = redact(&report);
@@ -719,8 +814,8 @@ object as described."
     // Out of steps: ask once for the report.
     on_event(&AgentEvent::Finalising);
     let request = ChatRequest {
-        system: system_prompt(changes_allowed),
-        user: build_user(&goal_text, &steps, budget, FINAL_LINE),
+        system: system_prompt(changes_allowed, config.friendly),
+        user: build_user_with(&goal_text, &context, &steps, budget, FINAL_LINE),
     };
     calls += 1;
     match call_model(client, &request, config, on_event) {
@@ -846,6 +941,8 @@ mod tests {
             retry_wait: Duration::ZERO,
             retries: 3,
             snapshot_limit: 10_000_000,
+            friendly: false,
+            conversation: String::new(),
         }
     }
 
@@ -1308,9 +1405,9 @@ mod tests {
 
     #[test]
     fn change_tools_are_only_described_when_changes_are_allowed() {
-        assert!(!system_prompt(false).contains("write_file"));
-        assert!(system_prompt(true).contains("write_file"));
-        assert!(system_prompt(true).contains("run_command"));
+        assert!(!system_prompt(false, false).contains("write_file"));
+        assert!(system_prompt(true, false).contains("write_file"));
+        assert!(system_prompt(true, false).contains("run_command"));
     }
 
     #[test]
@@ -1349,5 +1446,79 @@ mod tests {
         assert!(!outcome.steps[0].failed, "{}", outcome.steps[0].observation);
         assert!(outcome.steps[0].observation.contains("SPECIALIST SAYS"));
         assert_eq!(outcome.model_calls, 3);
+    }
+
+    #[test]
+    fn a_greeting_is_answered_without_tools_and_remembers_the_conversation() {
+        let d = tempfile::tempdir().unwrap();
+        let client = Script::new(&[
+            r#"{"action":"finish","report":"Hi! I'm doing well. What shall we work on?"}"#,
+        ]);
+        let cfg = AgentConfig {
+            friendly: true,
+            conversation: "Person: my name is Sam\nTriple M: Nice to meet you, Sam.".into(),
+            ..fast()
+        };
+        let outcome = run_agent(d.path(), "hey, how are you?", &client, &cfg, &mut quiet);
+        assert!(outcome.finished);
+        assert!(outcome.steps.is_empty());
+        assert_eq!(outcome.model_calls, 1);
+        let sent = client.sent.lock().unwrap()[0].clone();
+        assert!(sent.contains("my name is Sam"));
+        assert!(sent.contains("hey, how are you?"));
+        assert!(system_prompt(false, true).contains("friendly"));
+        assert!(!system_prompt(false, false).contains("friendly"));
+    }
+
+    #[test]
+    fn earlier_conversation_has_credentials_removed_and_is_cut() {
+        let d = tempfile::tempdir().unwrap();
+        let client = Script::new(&[FINISH]);
+        let cfg = AgentConfig {
+            conversation: format!("Person: key sk-{}\n{}", "d".repeat(32), "x".repeat(5_000)),
+            ..fast()
+        };
+        let outcome = run_agent(d.path(), "go", &client, &cfg, &mut quiet);
+        assert!(outcome.credentials_removed >= 1);
+        let sent = client.sent.lock().unwrap()[0].clone();
+        assert!(!sent.contains("sk-dddd"));
+        assert!(sent.len() < 3_000);
+    }
+
+    #[test]
+    fn a_plain_text_answer_in_a_friendly_chat_is_accepted() {
+        let d = tempfile::tempdir().unwrap();
+        let client = Script::new(&["Hi there! How can I help?"]);
+        let cfg = AgentConfig {
+            friendly: true,
+            ..fast()
+        };
+        let outcome = run_agent(d.path(), "hey", &client, &cfg, &mut quiet);
+        assert!(outcome.finished);
+        assert_eq!(outcome.report, "Hi there! How can I help?");
+        assert!(outcome.steps.is_empty());
+    }
+
+    #[test]
+    fn a_reply_the_service_refused_as_non_json_is_used_as_the_answer_in_chat() {
+        let d = tempfile::tempdir().unwrap();
+        let body = r#"{"error":{"code":"output_parse_failed","failed_generation":"Hey! What are we building today?"}}"#;
+        let client = Script::with_results(vec![Err(format!(
+            "Groq could not answer. (HTTP 400: {body}\n)"
+        ))]);
+        let cfg = AgentConfig {
+            friendly: true,
+            ..fast()
+        };
+        let outcome = run_agent(d.path(), "hey", &client, &cfg, &mut quiet);
+        assert!(outcome.finished);
+        assert_eq!(outcome.report, "Hey! What are we building today?");
+        // Without chat mode it is still retried as an unusable reply.
+        let client = Script::with_results(vec![
+            Err(format!("Groq could not answer. (HTTP 400: {body}\n)")),
+            Ok(FINISH.to_string()),
+        ]);
+        let outcome = run_agent(d.path(), "hey", &client, &fast(), &mut quiet);
+        assert!(outcome.steps[0].failed);
     }
 }

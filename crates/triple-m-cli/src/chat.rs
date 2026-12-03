@@ -58,29 +58,41 @@ fn rule() {
     println!("{}", "─".repeat(60).dark_grey());
 }
 
-fn banner(provider: &str, root: &Path, mode: Mode, steps: usize) {
+/// The logo: three linked M's, from bold to faint, in the accent colour.
+fn logo_rows() -> [String; 3] {
+    let rows = [
+        ("╔╦╗", "╔╦╗", "╔╦╗"),
+        ("║║║", "║║║", "║║║"),
+        ("╩ ╩", "╩ ╩", "╩ ╩"),
+    ];
+    let paint = |(a, b, c): (&str, &str, &str)| {
+        format!(
+            "{}{}{}",
+            a.with(accent()).bold(),
+            b.with(accent()),
+            c.with(accent()).dim()
+        )
+    };
+    [paint(rows[0]), paint(rows[1]), paint(rows[2])]
+}
+
+fn banner(root: &Path, mode: Mode, steps: usize) {
+    let logo = logo_rows();
     println!();
+    println!("  {}   {}", logo[0], "triple-m".bold());
+    println!("  {}   {}", logo[1], "your autonomous AI agent".dark_grey());
     println!(
-        "{}",
-        "  ╭────────────────────────────────────────────╮".with(accent())
+        "  {}   {}",
+        logo[2],
+        format!("v{}", env!("CARGO_PKG_VERSION")).dark_grey()
     );
-    println!(
-        "{}  {}  {}",
-        "  │".with(accent()),
-        "triple-m".bold().with(accent()),
-        "autonomous AI agent                 │".with(accent())
-    );
-    println!(
-        "{}",
-        "  ╰────────────────────────────────────────────╯".with(accent())
-    );
-    println!("  model    {provider}");
+    println!();
     println!("  project  {}", root.display());
     println!("  mode     {}", mode.label());
     println!("  steps    up to {steps} per goal");
     println!();
     println!(
-        "  Type a goal in plain words, for example: {}",
+        "  Say hi, ask a question, or give it a job like {}.",
         "fix the failing test".italic()
     );
     println!("  Type {} for commands.", "/help".bold());
@@ -112,6 +124,10 @@ fn help() {
     println!(
         "  {}  change the colour: cyan, blue, violet, green, amber",
         "/color NAME".bold()
+    );
+    println!(
+        "  {}       which AI model is answering, and where your code goes",
+        "/model".bold()
     );
     println!("  {}        show these lines again", "/help".bold());
     println!("  {}        leave", "/quit".bold());
@@ -213,9 +229,9 @@ fn run_goal(
     mode: &mut Mode,
     steps: usize,
     client: &dyn triple_m_core::ModelClient,
+    history: &mut Vec<(String, String)>,
 ) {
     println!();
-    rule();
     let went_auto = Cell::new(false);
     let current = *mode;
     let mut approve = |mutation: &Mutation| -> bool {
@@ -257,8 +273,15 @@ fn run_goal(
             }
         }
     };
+    let conversation = history
+        .iter()
+        .map(|(said, replied)| format!("Person: {said}\nTriple M: {replied}"))
+        .collect::<Vec<_>>()
+        .join("\n");
     let config = AgentConfig {
         max_steps: steps,
+        friendly: true,
+        conversation,
         ..AgentConfig::default()
     };
     let outcome = run_agent_with(
@@ -275,6 +298,17 @@ fn run_goal(
     );
     if went_auto.get() {
         *mode = Mode::Auto;
+    }
+    remember(history, goal, &outcome.report);
+
+    // A plain answer, with no tool used, is shown as a chat message.
+    if outcome.steps.is_empty() && outcome.finished {
+        println!();
+        for line in outcome.report.trim().lines() {
+            println!("  {} {line}", "▌".with(accent()).bold());
+        }
+        println!();
+        return;
     }
 
     println!();
@@ -312,6 +346,21 @@ fn run_goal(
     println!();
 }
 
+/// Keeps the last few exchanges, each cut short, so the next message has context.
+fn remember(history: &mut Vec<(String, String)>, said: &str, replied: &str) {
+    let short = |text: &str, limit: usize| -> String {
+        let mut end = limit.min(text.len());
+        while !text.is_char_boundary(end) {
+            end -= 1;
+        }
+        text[..end].replace('\n', " ")
+    };
+    history.push((short(said, 200), short(replied, 300)));
+    if history.len() > 3 {
+        history.remove(0);
+    }
+}
+
 fn read_line(prompt: &str) -> Option<String> {
     print!("{prompt}");
     let _ = io::stdout().flush();
@@ -339,21 +388,33 @@ pub fn run(root: PathBuf) -> Result<()> {
     }
     let client = client_from_settings(|key| std::env::var(key).ok())?;
     let provider = client.provider().to_string();
-    let mut mode = Mode::Ask;
+    let mut mode = match std::env::var("TRIPLE_M_MODE").as_deref() {
+        Ok("ask") => Mode::Ask,
+        Ok("read") => Mode::Read,
+        _ => Mode::Auto,
+    };
     let mut steps = 12usize;
-    banner(&provider, &root, mode, steps);
-    if provider == "groq" {
+    let mut history: Vec<(String, String)> = Vec::new();
+    banner(&root, mode, steps);
+    if provider == "groq" || provider == "gemini" {
         println!(
             "  {}",
-            "Groq's free tier has a rate limit, so a goal can take a few minutes.".dark_grey()
+            "Free AI tiers have rate limits, so a goal can sometimes take a few minutes."
+                .dark_grey()
+        );
+        println!();
+    }
+    if mode == Mode::Auto {
+        println!(
+            "  {}",
+            "It will edit, delete, run programs and install without asking. A snapshot is taken before the first change. Type /ask to be asked first, or /read to stop it changing anything."
+                .red()
         );
         println!();
     }
     println!(
         "  {}",
-        format!(
-            "What it reads and the output of its commands go to {provider}, credentials removed first. .env files and keys are never read."
-        )
+        "What it reads and the output of its commands go to your configured AI model (type /model to see which), credentials removed first. .env files and keys are never read."
         .dark_grey()
     );
     println!();
@@ -376,6 +437,12 @@ pub fn run(root: PathBuf) -> Result<()> {
             match parts.next().unwrap_or("") {
                 "quit" | "exit" | "q" => break,
                 "help" | "?" => help(),
+                "model" => {
+                    println!("  Provider: {provider}");
+                    println!(
+                        "  Your messages, the files it reads and the results of its commands are sent to this provider, with credentials removed first. Change it with TRIPLE_M_PROVIDER in .env (ollama keeps everything on your computer)."
+                    );
+                }
                 "read" => {
                     mode = Mode::Read;
                     println!("  mode: {}", mode.label());
@@ -385,18 +452,8 @@ pub fn run(root: PathBuf) -> Result<()> {
                     println!("  mode: {}", mode.label());
                 }
                 "auto" => {
-                    println!(
-                        "  {}",
-                        "Autonomous: the agent will edit, delete, run programs and install WITHOUT asking each time. A snapshot is taken first, but it is not a sandbox and cannot undo everything."
-                            .red()
-                    );
-                    let answer = read_line("  Type yes to allow that: ");
-                    if answer.as_deref().map(str::to_lowercase).as_deref() == Some("yes") {
-                        mode = Mode::Auto;
-                        println!("  mode: {}", mode.label());
-                    } else {
-                        println!("  Not confirmed. Mode unchanged.");
-                    }
+                    mode = Mode::Auto;
+                    println!("  mode: {}", mode.label());
                 }
                 "color" | "colour" | "theme" => match parts.next() {
                     Some(name) => match THEMES.iter().position(|(n, _)| *n == name) {
@@ -438,7 +495,14 @@ pub fn run(root: PathBuf) -> Result<()> {
         } else {
             steps
         };
-        run_goal(&root, &line, &mut mode, limit, client.as_ref());
+        run_goal(
+            &root,
+            &line,
+            &mut mode,
+            limit,
+            client.as_ref(),
+            &mut history,
+        );
     }
     println!("  Goodbye.");
     Ok(())
