@@ -86,10 +86,10 @@ enum Command {
     },
 
     /// Run the agent: you give it a goal, and a model decides step by step which tool to use
-    /// before it writes a report. By default it can only read. With --allow-changes it can also
-    /// edit, delete, run commands and install, and asks you before each change. With
-    /// --autonomous it does so without asking. A snapshot is taken before the first change.
-    /// What it reads is sent to the model, with credentials removed first.
+    /// before it writes a report. By default it is autonomous: it can edit, delete, run commands
+    /// and install without asking. A snapshot is taken before the first change. Use --ask to be
+    /// asked before each change, or --read-only to let it look only. What it reads is sent to the
+    /// model, with credentials removed first.
     Agent {
         /// Git repository to investigate.
         #[arg(long, default_value = ".")]
@@ -97,11 +97,14 @@ enum Command {
         /// What the agent should find out.
         #[arg(long, default_value = DEFAULT_GOAL)]
         goal: String,
-        /// Let the agent edit, delete, run commands and install, asking you before each change.
+        /// Ask before each change instead of acting on its own.
+        #[arg(long, visible_alias = "allow-changes", conflicts_with = "read_only")]
+        ask: bool,
+        /// Let the agent look only: no edits, deletes, commands or installs.
         #[arg(long)]
-        allow_changes: bool,
-        /// Like --allow-changes, but without asking before each change. You confirm once.
-        #[arg(long, conflicts_with = "allow_changes")]
+        read_only: bool,
+        /// Kept so older commands still work. Autonomous is already the default.
+        #[arg(long, hide = true)]
         autonomous: bool,
         /// The most steps the agent may take.
         #[arg(long)]
@@ -176,10 +179,11 @@ fn main() -> Result<()> {
         Command::Agent {
             root,
             goal,
-            allow_changes,
-            autonomous,
+            ask,
+            read_only,
+            autonomous: _,
             max_steps,
-        } => run_agent_command(&root, &goal, allow_changes, autonomous, max_steps),
+        } => run_agent_command(&root, &goal, ask, !ask && !read_only, max_steps),
         Command::Explain { root } => run_explain(&root),
         Command::RulesReview { root } => run_rules_review(&root),
     }
@@ -560,16 +564,10 @@ fn run_agent_command(
 
     if autonomous {
         println!();
-        println!("AUTONOMOUS MODE: it will make changes WITHOUT asking you each time.");
-        print!("Type yes to allow that, anything else to stop: ");
-        let _ = std::io::Write::flush(&mut std::io::stdout());
-        if read_answer().as_deref() != Some("yes") {
-            println!("Not confirmed. Nothing was run.");
-            return Ok(());
-        }
+        println!("AUTONOMOUS: it will make changes without asking. Use --ask to be asked, or --read-only to stop it changing anything.");
     } else if allow_changes && !std::io::stdin().is_terminal() {
         println!();
-        println!("There is no keyboard to ask you on, so every change will be refused. Run it in a terminal, or use --autonomous.");
+        println!("There is no keyboard to ask you on, so every change will be refused. Run it in a terminal, or leave out --ask.");
     }
     println!();
 
