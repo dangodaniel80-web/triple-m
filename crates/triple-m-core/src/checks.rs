@@ -1,0 +1,328 @@
+//! Checks runner: runs the commands a project lists in `checks.toml` and reports each one.
+//!
+//! Commands run without a shell, so text in the file cannot add extra commands. Each
+//! check has a time limit. Output is kept only as its last lines.
+
+use std::io::Read;
+use std::path::Path;
+use std::process::{Command, Stdio};
+use std::sync::{Arc, Mutex};
+use std::thread;
+use std::time::{Duration, Instant};
+
+use serde::Deserialize;
+
+use crate::error::CoreError;
+use crate::registry::is_valid_id;
+
+/// The time limit for one check.
+pub const DEFAULT_CHECK_TIMEOUT: Duration = Duration::from_secs(600);
+
+/// How many trailing output lines a report keeps.
+pub const TAIL_LINES: usize = 30;
+
+/// The file that lists the checks, at the project root.
+pub const CHECKS_FILE: &str = "checks.toml";
+
+/// One command to run.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct CheckSpec {
+    pub name: String,
+    /// The program and its arguments. The first item is the program.
+    pub command: Vec<String>,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum CheckStatus {
+    Passed,
+    /// The command ran and exited with this code, or was stopped by a signal (`None`).
+    Failed(Option<i32>),
+    TimedOut,
+    /// The program could not be started, for example because it is not installed.
+    NotRunnable(String),
+}
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct CheckResult {
+    pub name: String,
+    pub status: CheckStatus,
+    /// The last lines of output, from stdout and stderr together.
+    pub tail: Vec<String>,
+}
+
+#[derive(Deserialize)]
+struct ChecksFile {
+    #[serde(default)]
+    check: Vec<RawCheck>,
+}
+
+#[derive(Deserialize)]
+struct RawCheck {
+    name: String,
+    command: Vec<String>,
+}
+
+/// Reads the checks from the text of `checks.toml`. Names must be valid ids and unique,
+/// and each command must have a program.
+pub fn parse_checks(text: &str) -> Result<Vec<CheckSpec>, CoreError> {
+    let file: ChecksFile =
+        toml::from_str(text).map_err(|e| CoreError::InvalidChecks(e.to_string()))?;
+    let mut seen = std::collections::BTreeSet::new();
+    let mut specs = Vec::new();
+    for raw in file.check {
+        if !is_valid_id(&raw.name) {
+            return Err(CoreError::InvalidChecks(format!(
+                "check name '{}' is not valid: use lowercase letters, digits and single dashes",
+                raw.name
+            )));
+        }
+        if !seen.insert(raw.name.clone()) {
+            return Err(CoreError::InvalidChecks(format!(
+                "check name '{}' appears more than once",
+                raw.name
+            )));
+        }
+        if raw.command.first().is_none_or(|p| p.trim().is_empty()) {
+            return Err(CoreError::InvalidChecks(format!(
+                "check '{}' has no program to run",
+                raw.name
+            )));
+        }
+        specs.push(CheckSpec {
+            name: raw.name,
+            command: raw.command,
+        });
+    }
+    Ok(specs)
+}
+
+/// Runs one check in `root` and stops it after `limit`.
+pub fn run_check(spec: &CheckSpec, root: &Path, limit: Duration) -> CheckResult {
+    let (program, args) = match spec.command.split_first() {
+        Some(parts) => parts,
+        None => {
+            return CheckResult {
+                name: spec.name.clone(),
+                status: CheckStatus::NotRunnable("no program".into()),
+                tail: Vec::new(),
+            }
+        }
+    };
+    tracing::info!(check = %spec.name, "running check");
+    let mut child = match Command::new(program)
+        .args(args)
+        .current_dir(root)
+        .stdin(Stdio::null())
+        .stdout(Stdio::piped())
+        .stderr(Stdio::piped())
+        .spawn()
+    {
+        Ok(child) => child,
+        Err(err) => {
+            return CheckResult {
+                name: spec.name.clone(),
+                status: CheckStatus::NotRunnable(err.to_string()),
+                tail: Vec::new(),
+            }
+        }
+    };
+
+    let out_reader = child.stdout.take().map(read_all);
+    let err_reader = child.stderr.take().map(read_all);
+    let started = Instant::now();
+    let status = loop {
+        match child.try_wait() {
+            Ok(Some(status)) => break CheckStatus::from_exit(status.code(), status.success()),
+            Ok(None) if started.elapsed() >= limit => {
+                let _ = child.kill();
+                let _ = child.wait();
+                break CheckStatus::TimedOut;
+            }
+            Ok(None) => thread::sleep(Duration::from_millis(50)),
+            Err(err) => break CheckStatus::NotRunnable(err.to_string()),
+        }
+    };
+
+    // Do not wait for the readers. A child that outlives the killed command can keep the
+    // pipes open, so take whatever output has arrived so far.
+    let mut output = String::new();
+    for buffer in [out_reader, err_reader].into_iter().flatten() {
+        if let Ok(text) = buffer.lock() {
+            output.push_str(&text);
+        }
+    }
+    let lines: Vec<String> = output.lines().map(str::to_string).collect();
+    let tail = lines[lines.len().saturating_sub(TAIL_LINES)..].to_vec();
+    tracing::info!(check = %spec.name, ?status, "check finished");
+    CheckResult {
+        name: spec.name.clone(),
+        status,
+        tail,
+    }
+}
+
+impl CheckStatus {
+    fn from_exit(code: Option<i32>, success: bool) -> Self {
+        if success {
+            CheckStatus::Passed
+        } else {
+            CheckStatus::Failed(code)
+        }
+    }
+
+    pub fn is_pass(&self) -> bool {
+        matches!(self, CheckStatus::Passed)
+    }
+}
+
+/// Reads a pipe in the background. The text read so far is shared through the returned buffer.
+fn read_all<R: Read + Send + 'static>(mut pipe: R) -> Arc<Mutex<String>> {
+    let buffer = Arc::new(Mutex::new(String::new()));
+    let writer = Arc::clone(&buffer);
+    thread::spawn(move || {
+        let mut chunk = [0u8; 4096];
+        loop {
+            match pipe.read(&mut chunk) {
+                Ok(0) | Err(_) => break,
+                Ok(read) => {
+                    if let Ok(mut text) = writer.lock() {
+                        text.push_str(&String::from_utf8_lossy(&chunk[..read]));
+                    }
+                }
+            }
+        }
+    });
+    buffer
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn spec(name: &str, command: &[&str]) -> CheckSpec {
+        CheckSpec {
+            name: name.to_string(),
+            command: command.iter().map(|s| s.to_string()).collect(),
+        }
+    }
+
+    /// A command that exits with `code`, on Unix or Windows.
+    fn exit_with(code: i32) -> Vec<String> {
+        if cfg!(windows) {
+            vec!["cmd".into(), "/C".into(), format!("exit {code}")]
+        } else {
+            vec!["sh".into(), "-c".into(), format!("exit {code}")]
+        }
+    }
+
+    /// A command that prints one line and then sleeps long enough to hit a short limit.
+    fn print_then_sleep() -> Vec<String> {
+        if cfg!(windows) {
+            vec![
+                "cmd".into(),
+                "/C".into(),
+                "echo hello & ping -n 10 127.0.0.1 >nul".into(),
+            ]
+        } else {
+            vec!["sh".into(), "-c".into(), "echo hello; sleep 10".into()]
+        }
+    }
+
+    #[test]
+    fn parses_named_checks_in_order() {
+        let text = r#"
+            [[check]]
+            name = "unit-tests"
+            command = ["cargo", "test", "--workspace"]
+
+            [[check]]
+            name = "lint"
+            command = ["cargo", "clippy"]
+        "#;
+        let specs = parse_checks(text).unwrap();
+        assert_eq!(
+            specs[0],
+            spec("unit-tests", &["cargo", "test", "--workspace"])
+        );
+        assert_eq!(specs[1].name, "lint");
+    }
+
+    #[test]
+    fn a_file_with_no_checks_has_none() {
+        assert!(parse_checks("").unwrap().is_empty());
+    }
+
+    #[test]
+    fn rejects_a_bad_name_a_repeated_name_and_an_empty_command() {
+        let bad_name = "[[check]]\nname = \"Bad Name\"\ncommand = [\"x\"]\n";
+        assert!(matches!(
+            parse_checks(bad_name),
+            Err(CoreError::InvalidChecks(_))
+        ));
+
+        let repeated = "[[check]]\nname = \"a\"\ncommand = [\"x\"]\n[[check]]\nname = \"a\"\ncommand = [\"y\"]\n";
+        assert!(
+            matches!(parse_checks(repeated), Err(CoreError::InvalidChecks(ref m)) if m.contains("more than once"))
+        );
+
+        let empty = "[[check]]\nname = \"a\"\ncommand = []\n";
+        assert!(matches!(
+            parse_checks(empty),
+            Err(CoreError::InvalidChecks(_))
+        ));
+    }
+
+    #[test]
+    fn a_passing_command_is_passed() {
+        let dir = std::env::temp_dir();
+        let result = run_check(
+            &spec("ok", &[]).with(exit_with(0)),
+            &dir,
+            DEFAULT_CHECK_TIMEOUT,
+        );
+        assert_eq!(result.status, CheckStatus::Passed);
+    }
+
+    #[test]
+    fn a_failing_command_keeps_its_exit_code() {
+        let dir = std::env::temp_dir();
+        let result = run_check(
+            &spec("bad", &[]).with(exit_with(3)),
+            &dir,
+            DEFAULT_CHECK_TIMEOUT,
+        );
+        assert_eq!(result.status, CheckStatus::Failed(Some(3)));
+    }
+
+    #[test]
+    fn a_slow_command_is_stopped_at_the_limit() {
+        let dir = std::env::temp_dir();
+        let started = Instant::now();
+        let result = run_check(
+            &spec("slow", &[]).with(print_then_sleep()),
+            &dir,
+            Duration::from_secs(1),
+        );
+        assert_eq!(result.status, CheckStatus::TimedOut);
+        assert!(started.elapsed() < Duration::from_secs(8));
+        assert!(result.tail.iter().any(|line| line.contains("hello")));
+    }
+
+    #[test]
+    fn a_missing_program_is_reported_not_crashed() {
+        let dir = std::env::temp_dir();
+        let result = run_check(
+            &spec("ghost", &["this-program-does-not-exist-zz9"]),
+            &dir,
+            DEFAULT_CHECK_TIMEOUT,
+        );
+        assert!(matches!(result.status, CheckStatus::NotRunnable(_)));
+    }
+
+    impl CheckSpec {
+        fn with(mut self, command: Vec<String>) -> Self {
+            self.command = command;
+            self
+        }
+    }
+}
