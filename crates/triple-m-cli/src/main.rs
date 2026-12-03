@@ -8,7 +8,7 @@ use clap::{Parser, Subcommand};
 use std::sync::Arc;
 use std::time::Duration;
 use triple_m_core::agent::{
-    run_agent, AgentConfig, AgentEvent, DEFAULT_GOAL, MAX_AGENT_STEPS, TOOLS,
+    run_agent_with, AgentConfig, AgentEvent, DEFAULT_GOAL, MAX_AGENT_STEPS, MAX_CHANGE_STEPS, TOOLS,
 };
 use triple_m_core::checks::{self, CheckStatus, CHECKS_FILE, DEFAULT_CHECK_TIMEOUT};
 use triple_m_core::deps::{self, HttpRegistry, RECENT_DAYS};
@@ -74,9 +74,10 @@ enum Command {
         root: PathBuf,
     },
 
-    /// Run the investigator agent: you give it a goal, and a model decides step by step which
-    /// read-only tool to use (changed files, the diff, written rules, the pattern rules, a
-    /// dependency file) before it writes a report. It cannot edit, delete or run anything.
+    /// Run the agent: you give it a goal, and a model decides step by step which tool to use
+    /// before it writes a report. By default it can only read. With --allow-changes it can also
+    /// edit, delete, run commands and install, and asks you before each change. With
+    /// --autonomous it does so without asking. A snapshot is taken before the first change.
     /// What it reads is sent to the model, with credentials removed first.
     Agent {
         /// Git repository to investigate.
@@ -85,6 +86,15 @@ enum Command {
         /// What the agent should find out.
         #[arg(long, default_value = DEFAULT_GOAL)]
         goal: String,
+        /// Let the agent edit, delete, run commands and install, asking you before each change.
+        #[arg(long)]
+        allow_changes: bool,
+        /// Like --allow-changes, but without asking before each change. You confirm once.
+        #[arg(long, conflicts_with = "allow_changes")]
+        autonomous: bool,
+        /// The most steps the agent may take.
+        #[arg(long)]
+        max_steps: Option<usize>,
     },
 
     /// Explain the uncommitted change to a reviewer: a short summary and what to check first. The
@@ -148,7 +158,13 @@ fn main() -> Result<()> {
         Command::Rules { root } => run_rules(&root),
         Command::Run { steps } => run_steps(&steps),
         Command::Review { root } => run_review(&root),
-        Command::Agent { root, goal } => run_agent_command(&root, &goal),
+        Command::Agent {
+            root,
+            goal,
+            allow_changes,
+            autonomous,
+            max_steps,
+        } => run_agent_command(&root, &goal, allow_changes, autonomous, max_steps),
         Command::Explain { root } => run_explain(&root),
         Command::RulesReview { root } => run_rules_review(&root),
     }
@@ -457,23 +473,82 @@ fn run_review(root: &Path) -> Result<()> {
     )
 }
 
-fn run_agent_command(root: &Path, goal: &str) -> Result<()> {
+/// Reads one line from the keyboard, or None when there is no keyboard input to read.
+fn read_answer() -> Option<String> {
+    let mut line = String::new();
+    match std::io::stdin().read_line(&mut line) {
+        Ok(0) | Err(_) => None,
+        Ok(_) => Some(line.trim().to_lowercase()),
+    }
+}
+
+fn run_agent_command(
+    root: &Path,
+    goal: &str,
+    allow_changes: bool,
+    autonomous: bool,
+    max_steps: Option<usize>,
+) -> Result<()> {
+    use std::io::IsTerminal;
+    let changes = allow_changes || autonomous;
     let client = client_from_settings(|key| std::env::var(key).ok())?;
     let provider = client.provider().to_string();
-    println!("Investigator agent, using {provider}.");
+    let default_steps = if changes { 12 } else { MAX_AGENT_STEPS };
+    let steps_limit = max_steps.unwrap_or(default_steps);
+    println!("Agent, using {provider}.");
     println!("Goal: {goal}");
+    let upper = if changes {
+        MAX_CHANGE_STEPS
+    } else {
+        MAX_AGENT_STEPS
+    };
     println!(
-        "It decides for itself which of these tools to use, up to {MAX_AGENT_STEPS} steps, then writes a report:"
+        "It decides for itself which tool to use, up to {} steps, then writes a report. Tools:",
+        steps_limit.min(upper)
     );
     for (name, what) in TOOLS {
         println!("  {name}: {what}");
     }
-    println!(
-        "It can only read. It cannot edit, delete, run or install anything. What it reads is sent to {provider}: the uncommitted change in {} and your written rules, with credentials removed first. If it checks a dependency file, package names may be looked up on crates.io, npm or PyPI.",
-        root.display()
-    );
+    if changes {
+        for (name, what) in triple_m_core::actions::LOOK_TOOLS
+            .iter()
+            .chain(triple_m_core::actions::CHANGE_TOOLS.iter())
+        {
+            println!("  {name}: {what}");
+        }
+        println!();
+        println!(
+            "This run CAN CHANGE things in {}: edit and delete files, run programs, install packages.",
+            root.display()
+        );
+        println!(
+            "Before the first change, the project is copied to .triple-m/snapshots so you can go back. Not copied: .env, .git and target/. A program it runs can do more than a snapshot can undo (for example change things outside this folder), and this is not a sandbox: it runs with your permissions."
+        );
+        println!(
+            "The files it reads and the results of its commands are sent to {provider}, with credentials removed first. Files named .env or holding keys are never read."
+        );
+    } else {
+        println!(
+            "It can only read. It cannot edit, delete, run or install anything. What it reads is sent to {provider}: the uncommitted change in {} and your written rules, with credentials removed first. If it checks a dependency file, package names may be looked up on crates.io, npm or PyPI.",
+            root.display()
+        );
+    }
     if provider == "groq" {
         println!("Groq's free tier has a rate limit, so a run can take a few minutes.");
+    }
+
+    if autonomous {
+        println!();
+        println!("AUTONOMOUS MODE: it will make changes WITHOUT asking you each time.");
+        print!("Type yes to allow that, anything else to stop: ");
+        let _ = std::io::Write::flush(&mut std::io::stdout());
+        if read_answer().as_deref() != Some("yes") {
+            println!("Not confirmed. Nothing was run.");
+            return Ok(());
+        }
+    } else if allow_changes && !std::io::stdin().is_terminal() {
+        println!();
+        println!("There is no keyboard to ask you on, so every change will be refused. Run it in a terminal, or use --autonomous.");
     }
     println!();
 
@@ -499,7 +574,7 @@ fn run_agent_command(root: &Path, goal: &str) -> Result<()> {
                 if *failed {
                     println!("  result: the tool refused or failed ({bytes} bytes sent back)");
                 } else {
-                    println!("  result: {bytes} bytes read");
+                    println!("  result: {bytes} bytes");
                 }
             }
             AgentEvent::Invalid { number, problem } => {
@@ -508,18 +583,56 @@ fn run_agent_command(root: &Path, goal: &str) -> Result<()> {
             AgentEvent::Waiting { seconds } => {
                 println!("  waiting {seconds}s for the free tier's limit to reset...");
             }
+            AgentEvent::Snapshotted { id } => {
+                println!("  snapshot {id} saved before the first change");
+            }
             AgentEvent::Finalising => {
                 println!("Out of steps. Asking for the final report.");
             }
         }
         let _ = std::io::Write::flush(&mut std::io::stdout());
     };
-    let outcome = run_agent(
+
+    let mut ask_each_time = !autonomous;
+    let mut approve = |mutation: &triple_m_core::actions::Mutation| -> bool {
+        println!("  The agent wants to: {}", mutation.describe());
+        if !ask_each_time {
+            println!("  (autonomous: allowed)");
+            return true;
+        }
+        if !std::io::stdin().is_terminal() {
+            println!("  refused: there is no keyboard to ask you on.");
+            return false;
+        }
+        loop {
+            print!("  Allow this? [y]es / [n]o / [a]ll from now on: ");
+            let _ = std::io::Write::flush(&mut std::io::stdout());
+            match read_answer().as_deref() {
+                Some("y") | Some("yes") => return true,
+                Some("a") | Some("all") => {
+                    ask_each_time = false;
+                    return true;
+                }
+                Some("n") | Some("no") | Some("") | None => {
+                    println!("  refused.");
+                    return false;
+                }
+                _ => println!("  Please type y, n or a."),
+            }
+        }
+    };
+
+    let config = AgentConfig {
+        max_steps: steps_limit,
+        ..AgentConfig::default()
+    };
+    let outcome = run_agent_with(
         root,
         goal,
         client.as_ref(),
-        &AgentConfig::default(),
+        &config,
         &mut show,
+        if changes { Some(&mut approve) } else { None },
     );
 
     println!();
@@ -532,6 +645,15 @@ fn run_agent_command(root: &Path, goal: &str) -> Result<()> {
         outcome.model_calls,
         outcome.credentials_removed
     );
+    if changes {
+        println!("{} change(s) made.", outcome.changes);
+    }
+    if let Some(id) = &outcome.snapshot {
+        println!(
+            "To go back: triple-m restore {id} --root {} (add --yes to apply). Restore puts old files back but does not delete files the agent created, and it cannot undo what a program did outside the project.",
+            root.display()
+        );
+    }
     if !outcome.finished {
         if let Some(note) = &outcome.note {
             println!("The agent did not finish on its own: {note}");
