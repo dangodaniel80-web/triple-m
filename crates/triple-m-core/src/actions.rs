@@ -1,0 +1,855 @@
+//! The tools that let the agent look at your files and change them: read, list, write, replace
+//! text, delete, and run a command (which is also how it installs things).
+//!
+//! These are only used when a run is started with changes allowed. Every change goes through an
+//! approver first (you, or a standing "yes" in autonomous mode), and a snapshot is taken before
+//! the first one. Limits that are enforced here, in code:
+//! - every path must be relative and inside the project, with no `..` and no symbolic links;
+//! - `.git`, `.triple-m`, `.env` files and key files can be neither read nor changed;
+//! - a command runs without a shell, in the project folder, for at most two minutes, and without
+//!   any environment variable that looks like a secret;
+//! - a short list of programs is refused: ones that can wipe a disk, take over the machine, or
+//!   send files out.
+//!
+//! This is a guard against mistakes, not a sandbox. A command you allow runs with your own
+//! permissions and can do anything your account can, including things the list does not name.
+
+use std::fs;
+use std::path::{Component, Path, PathBuf};
+use std::time::Duration;
+
+use serde_json::Value;
+
+use crate::checks::{run_check_scrubbed, CheckSpec, CheckStatus};
+
+/// The most bytes one `write_file` may write.
+pub const MAX_WRITE_BYTES: usize = 200_000;
+/// The largest file the agent may read.
+pub const MAX_READ_FILE_BYTES: u64 = 1_000_000;
+/// The most bytes of a file returned in one `read_file`.
+pub const READ_CHUNK_BYTES: usize = 3_000;
+/// The longest a command may run.
+pub const COMMAND_TIMEOUT: Duration = Duration::from_secs(120);
+/// The most entries `list_files` returns.
+pub const MAX_LIST_ENTRIES: usize = 150;
+const MAX_COMMAND_PARTS: usize = 40;
+const MAX_PART_BYTES: usize = 2_000;
+
+/// Tools that only look. Available when changes are allowed, because fixing something needs the
+/// file contents. File contents are sent to the model.
+pub const LOOK_TOOLS: &[(&str, &str)] = &[
+    ("list_files", "lists files in the project (3 levels deep). Input: a folder path, or empty for the project root."),
+    ("read_file", "shows a file's text, 3,000 bytes at a time. Input: the path. Optional extra field \"start\": the line number to start from."),
+];
+
+/// Tools that change things. Each one needs approval.
+pub const CHANGE_TOOLS: &[(&str, &str)] = &[
+    ("write_file", "creates or overwrites a file. Fields: \"path\" and \"content\" (the whole new file)."),
+    ("replace_text", "changes part of a file. Fields: \"path\", \"old\" (text that appears exactly once in the file) and \"new\"."),
+    ("delete_path", "deletes a file or a folder. Field: \"path\"."),
+    ("run_command", "runs one program with no shell, in the project folder. Also how you install: for example [\"cargo\", \"add\", \"serde\"] or [\"npm\", \"install\", \"left-pad\"]. Field: \"command\", a list of strings: the program, then its arguments."),
+];
+
+/// A change the agent wants to make.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum Mutation {
+    Write {
+        path: String,
+        content: String,
+    },
+    Replace {
+        path: String,
+        old: String,
+        new: String,
+    },
+    Delete {
+        path: String,
+    },
+    Run {
+        command: Vec<String>,
+    },
+}
+
+pub fn is_look_tool(name: &str) -> bool {
+    LOOK_TOOLS.iter().any(|(n, _)| *n == name)
+}
+
+pub fn is_change_tool(name: &str) -> bool {
+    CHANGE_TOOLS.iter().any(|(n, _)| *n == name)
+}
+
+/// Names that can be neither read nor changed.
+fn is_protected_name(name: &str) -> bool {
+    let lower = name.to_ascii_lowercase();
+    if lower == ".git" || lower == ".triple-m" {
+        return true;
+    }
+    if lower == ".env"
+        || (lower.starts_with(".env.")
+            && !(lower.ends_with(".example")
+                || lower.ends_with(".sample")
+                || lower.ends_with(".template")))
+    {
+        return true;
+    }
+    const FILES: &[&str] = &[
+        "id_rsa",
+        "id_dsa",
+        "id_ecdsa",
+        "id_ed25519",
+        ".npmrc",
+        ".netrc",
+        ".pypirc",
+        ".git-credentials",
+    ];
+    if FILES.contains(&lower.as_str()) {
+        return true;
+    }
+    [".pem", ".key", ".p12", ".pfx"]
+        .iter()
+        .any(|ext| lower.ends_with(ext))
+}
+
+/// Turns a path from the model into a path inside the project, or says why it cannot be used.
+/// The path must be relative, must not contain `..`, must not pass through a symbolic link, and
+/// must not name a protected file or folder.
+pub fn confine(root: &Path, text: &str) -> Result<PathBuf, String> {
+    let cleaned = text.trim().replace('\\', "/");
+    if cleaned.is_empty() {
+        return Err("a path is needed.".to_string());
+    }
+    let mut parts: Vec<&std::ffi::OsStr> = Vec::new();
+    let rel = Path::new(&cleaned);
+    for component in rel.components() {
+        match component {
+            Component::Normal(part) => parts.push(part),
+            Component::CurDir => {}
+            _ => return Err("the path must be relative and inside the project.".to_string()),
+        }
+    }
+    if parts.is_empty() {
+        return Err(
+            "the path must name something inside the project, not the project itself.".to_string(),
+        );
+    }
+    for part in &parts {
+        if part.to_str().is_some_and(is_protected_name) {
+            return Err(format!(
+                "'{}' is protected (git data, secrets, keys and triple-m's own files) and cannot be read or changed.",
+                part.to_string_lossy()
+            ));
+        }
+    }
+    let mut full = root.to_path_buf();
+    for part in parts {
+        full.push(part);
+        match fs::symlink_metadata(&full) {
+            Ok(meta) if meta.file_type().is_symlink() => {
+                return Err(
+                    "the path goes through a symbolic link, which is not allowed.".to_string(),
+                );
+            }
+            _ => {}
+        }
+    }
+    Ok(full)
+}
+
+fn display(root: &Path, full: &Path) -> String {
+    full.strip_prefix(root)
+        .unwrap_or(full)
+        .to_string_lossy()
+        .replace('\\', "/")
+}
+
+/// `list_files`: entries up to three levels down, skipping build output and protected names.
+pub fn list_files(root: &Path, input: &str) -> Result<String, String> {
+    let start = if input.trim().is_empty() || input.trim() == "." {
+        root.to_path_buf()
+    } else {
+        confine(root, input)?
+    };
+    let meta = fs::symlink_metadata(&start).map_err(|e| format!("cannot read that folder: {e}"))?;
+    if !meta.is_dir() {
+        return Err("that path is not a folder.".to_string());
+    }
+    let mut out: Vec<String> = Vec::new();
+    let mut truncated = false;
+    walk(root, &start, 0, &mut out, &mut truncated);
+    out.sort();
+    let mut text = if out.is_empty() {
+        "(empty)\n".to_string()
+    } else {
+        out.join("\n") + "\n"
+    };
+    if truncated {
+        text.push_str(&format!("[stopped at {MAX_LIST_ENTRIES} entries]\n"));
+    }
+    Ok(text)
+}
+
+fn walk(root: &Path, dir: &Path, depth: usize, out: &mut Vec<String>, truncated: &mut bool) {
+    let Ok(entries) = fs::read_dir(dir) else {
+        return;
+    };
+    for entry in entries.flatten() {
+        if out.len() >= MAX_LIST_ENTRIES {
+            *truncated = true;
+            return;
+        }
+        let name = entry.file_name().to_string_lossy().to_string();
+        if is_protected_name(&name) || name == "target" || name == "node_modules" {
+            continue;
+        }
+        let Ok(meta) = fs::symlink_metadata(entry.path()) else {
+            continue;
+        };
+        if meta.file_type().is_symlink() {
+            continue;
+        }
+        let shown = display(root, &entry.path());
+        if meta.is_dir() {
+            out.push(format!("{shown}/"));
+            if depth < 2 {
+                walk(root, &entry.path(), depth + 1, out, truncated);
+            }
+        } else {
+            out.push(shown);
+        }
+    }
+}
+
+/// `read_file`: up to `READ_CHUNK_BYTES` of a text file, from line `start` (default 1).
+pub fn read_file(root: &Path, input: &str, start: usize) -> Result<String, String> {
+    let full = confine(root, input)?;
+    let meta = fs::symlink_metadata(&full).map_err(|e| format!("cannot read that file: {e}"))?;
+    if !meta.is_file() {
+        return Err("that path is not a regular file.".to_string());
+    }
+    if meta.len() > MAX_READ_FILE_BYTES {
+        return Err(format!("that file is over {MAX_READ_FILE_BYTES} bytes."));
+    }
+    let bytes = fs::read(&full).map_err(|e| format!("cannot read that file: {e}"))?;
+    let text = String::from_utf8(bytes).map_err(|_| "that file is not text.".to_string())?;
+    let first = start.max(1);
+    let total = text.lines().count();
+    let mut out = String::new();
+    let mut next_line = first;
+    for (i, line) in text.lines().enumerate().skip(first - 1) {
+        if out.len() + line.len() + 1 > READ_CHUNK_BYTES {
+            if out.is_empty() {
+                // A single very long line: show the start of it.
+                let mut end = READ_CHUNK_BYTES.min(line.len());
+                while !line.is_char_boundary(end) {
+                    end -= 1;
+                }
+                out.push_str(&line[..end]);
+                out.push('\n');
+                next_line = i + 2;
+            }
+            break;
+        }
+        out.push_str(line);
+        out.push('\n');
+        next_line = i + 2;
+    }
+    if next_line <= total {
+        out.push_str(&format!(
+            "[showing lines {first}-{}. The file has {total} lines. Use \"start\": {next_line} for more.]\n",
+            next_line - 1
+        ));
+    } else if out.is_empty() {
+        out.push_str(&format!(
+            "[the file has {total} lines; nothing at line {first}.]\n"
+        ));
+    }
+    Ok(out)
+}
+
+fn text_field(args: &Value, key: &str) -> Option<String> {
+    args.get(key).and_then(Value::as_str).map(str::to_string)
+}
+
+/// Reads a change from the model's JSON. `input` is the plain "input" field, used as the path when
+/// there is no "path" field.
+pub fn parse_mutation(name: &str, args: &Value, input: &str) -> Result<Mutation, String> {
+    let path = || {
+        text_field(args, "path")
+            .filter(|p| !p.trim().is_empty())
+            .or_else(|| Some(input.to_string()).filter(|p| !p.trim().is_empty()))
+            .ok_or_else(|| format!("{name} needs a \"path\" field."))
+    };
+    match name {
+        "write_file" => {
+            let content = text_field(args, "content")
+                .ok_or("write_file needs a \"content\" field with the whole file.")?;
+            if content.len() > MAX_WRITE_BYTES {
+                return Err(format!("the content is over {MAX_WRITE_BYTES} bytes."));
+            }
+            Ok(Mutation::Write {
+                path: path()?,
+                content,
+            })
+        }
+        "replace_text" => {
+            let old = text_field(args, "old").filter(|o| !o.is_empty());
+            let new = text_field(args, "new");
+            match (old, new) {
+                (Some(old), Some(new)) => {
+                    if new.len() > MAX_WRITE_BYTES {
+                        return Err(format!("the new text is over {MAX_WRITE_BYTES} bytes."));
+                    }
+                    Ok(Mutation::Replace {
+                        path: path()?,
+                        old,
+                        new,
+                    })
+                }
+                _ => Err(
+                    "replace_text needs \"path\", a non-empty \"old\" and a \"new\".".to_string(),
+                ),
+            }
+        }
+        "delete_path" => Ok(Mutation::Delete { path: path()? }),
+        "run_command" => {
+            let list = args
+                .get("command")
+                .and_then(Value::as_array)
+                .ok_or("run_command needs a \"command\" field: a list of strings, the program and then its arguments.")?;
+            let mut command = Vec::new();
+            for item in list {
+                let part = item
+                    .as_str()
+                    .ok_or("every part of \"command\" must be a string.")?;
+                if part.len() > MAX_PART_BYTES || part.contains('\0') {
+                    return Err("a part of the command is too long or invalid.".to_string());
+                }
+                command.push(part.to_string());
+            }
+            if command.is_empty() || command.len() > MAX_COMMAND_PARTS {
+                return Err(format!("the command needs 1 to {MAX_COMMAND_PARTS} parts."));
+            }
+            Ok(Mutation::Run { command })
+        }
+        other => Err(format!("'{other}' is not a change tool.")),
+    }
+}
+
+fn preview(text: &str) -> String {
+    const LIMIT: usize = 1_500;
+    if text.len() <= LIMIT {
+        return text.to_string();
+    }
+    let mut end = LIMIT;
+    while !text.is_char_boundary(end) {
+        end -= 1;
+    }
+    format!("{}\n... [{} more bytes]", &text[..end], text.len() - end)
+}
+
+impl Mutation {
+    /// The exact action in words, for the approval question and the log.
+    pub fn describe(&self) -> String {
+        match self {
+            Mutation::Write { path, content } => format!(
+                "WRITE the file {path} ({} bytes). This replaces it if it exists. New content:\n{}",
+                content.len(),
+                preview(content)
+            ),
+            Mutation::Replace { path, old, new } => format!(
+                "CHANGE the file {path}. Replace this text:\n{}\nwith this text:\n{}",
+                preview(old),
+                preview(new)
+            ),
+            Mutation::Delete { path } => {
+                format!("DELETE {path} (a file, or a folder and all inside it)")
+            }
+            Mutation::Run { command } => format!("RUN this command: {}", command.join(" ")),
+        }
+    }
+
+    /// A one-line label for logs.
+    pub fn short(&self) -> String {
+        match self {
+            Mutation::Write { path, .. } => format!("write {path}"),
+            Mutation::Replace { path, .. } => format!("change {path}"),
+            Mutation::Delete { path } => format!("delete {path}"),
+            Mutation::Run { command } => format!("run {}", command.join(" ")),
+        }
+    }
+}
+
+/// Programs that are refused, with the reason given back to the model.
+fn refused_program(name: &str, args: &[String]) -> Option<&'static str> {
+    const WIPE: &[&str] = &[
+        "sudo", "su", "doas", "runas", "format", "mkfs", "dd", "diskpart", "shutdown", "reboot",
+        "halt", "poweroff", "shred", "fdisk", "chown", "chmod", "icacls", "takeown",
+    ];
+    const DELETE: &[&str] = &["rm", "rmdir", "del", "erase", "rd", "unlink"];
+    const SEND: &[&str] = &[
+        "curl",
+        "wget",
+        "nc",
+        "ncat",
+        "netcat",
+        "scp",
+        "sftp",
+        "ssh",
+        "ftp",
+        "telnet",
+        "rsync",
+        "invoke-webrequest",
+        "iwr",
+    ];
+    const SHELLS: &[&str] = &[
+        "sh",
+        "bash",
+        "zsh",
+        "fish",
+        "dash",
+        "ksh",
+        "csh",
+        "cmd",
+        "powershell",
+        "pwsh",
+        "wsl",
+    ];
+    if WIPE.contains(&name) {
+        return Some("this program can damage the machine or take it over, so it is refused");
+    }
+    if DELETE.contains(&name) {
+        return Some("use the delete_path tool to delete, so a snapshot covers it");
+    }
+    if SEND.contains(&name) {
+        return Some("this program can send files off the machine, so it is refused");
+    }
+    if SHELLS.contains(&name) {
+        return Some(
+            "a shell would run text that nobody checked; run the program directly instead",
+        );
+    }
+    if name == "git" {
+        const NO: &[&str] = &["push", "clean", "remote", "config", "credential"];
+        if let Some(sub) = args.iter().find(|a| !a.starts_with('-')) {
+            if NO.contains(&sub.as_str()) {
+                return Some("this git command changes history, settings or sends work off the machine, so it is refused");
+            }
+        }
+        if args.iter().any(|a| a == "--hard") {
+            return Some("a hard reset throws work away, so it is refused");
+        }
+    }
+    None
+}
+
+/// The program name used for the refusal list: the last path part, lower case, without `.exe`.
+fn program_name(program: &str) -> String {
+    let last = program.rsplit(['/', '\\']).next().unwrap_or(program);
+    let lower = last.to_ascii_lowercase();
+    for ext in [".exe", ".cmd", ".bat", ".com", ".ps1"] {
+        if let Some(stripped) = lower.strip_suffix(ext) {
+            return stripped.to_string();
+        }
+    }
+    lower
+}
+
+/// Checks a command before it is shown or run. Returns the reason when it is refused.
+pub fn check_command(command: &[String]) -> Result<(), String> {
+    let program = command.first().ok_or("the command is empty.")?;
+    let path = Path::new(program);
+    if path.is_absolute() || program.starts_with('/') || program.starts_with('\\') {
+        return Err(
+            "the program must be a name such as cargo, or a path inside the project.".to_string(),
+        );
+    }
+    if path
+        .components()
+        .any(|c| matches!(c, Component::ParentDir | Component::Prefix(_)))
+    {
+        return Err("the program path must stay inside the project.".to_string());
+    }
+    let name = program_name(program);
+    if let Some(reason) = refused_program(&name, &command[1..]) {
+        return Err(format!("'{name}' is refused: {reason}."));
+    }
+    Ok(())
+}
+
+/// Checks a change without making it, so the approval question is only asked for changes that can
+/// run.
+pub fn check_mutation(root: &Path, mutation: &Mutation) -> Result<(), String> {
+    match mutation {
+        Mutation::Write { path, .. } => {
+            let full = confine(root, path)?;
+            if fs::symlink_metadata(&full).is_ok_and(|m| m.is_dir()) {
+                return Err("that path is a folder, not a file.".to_string());
+            }
+            Ok(())
+        }
+        Mutation::Replace { path, old, .. } => {
+            let text = read_text(&confine(root, path)?)?;
+            match text.matches(old.as_str()).count() {
+                1 => Ok(()),
+                0 => Err("the \"old\" text was not found in the file. Use read_file to copy it exactly, including spaces and line breaks.".to_string()),
+                n => Err(format!(
+                    "the \"old\" text appears {n} times; include more surrounding text so it appears exactly once."
+                )),
+            }
+        }
+        Mutation::Delete { path } => {
+            let full = confine(root, path)?;
+            let meta =
+                fs::symlink_metadata(&full).map_err(|_| "that path does not exist.".to_string())?;
+            if meta.is_dir() && contains_protected(&full) {
+                return Err("that folder holds protected files (secrets, keys or git data), so it cannot be deleted.".to_string());
+            }
+            Ok(())
+        }
+        Mutation::Run { command } => check_command(command),
+    }
+}
+
+fn read_text(full: &Path) -> Result<String, String> {
+    let meta = fs::symlink_metadata(full).map_err(|_| "that file does not exist.".to_string())?;
+    if !meta.is_file() {
+        return Err("that path is not a regular file.".to_string());
+    }
+    if meta.len() > MAX_READ_FILE_BYTES {
+        return Err(format!("that file is over {MAX_READ_FILE_BYTES} bytes."));
+    }
+    let bytes = fs::read(full).map_err(|e| format!("cannot read that file: {e}"))?;
+    String::from_utf8(bytes).map_err(|_| "that file is not text.".to_string())
+}
+
+fn contains_protected(dir: &Path) -> bool {
+    let Ok(entries) = fs::read_dir(dir) else {
+        return false;
+    };
+    for entry in entries.flatten() {
+        let name = entry.file_name().to_string_lossy().to_string();
+        if is_protected_name(&name) {
+            return true;
+        }
+        if entry.file_type().is_ok_and(|t| t.is_dir()) && contains_protected(&entry.path()) {
+            return true;
+        }
+    }
+    false
+}
+
+/// Makes the change. Call `check_mutation` first. Returns a short result for the model.
+pub fn apply(root: &Path, mutation: &Mutation) -> Result<String, String> {
+    check_mutation(root, mutation)?;
+    match mutation {
+        Mutation::Write { path, content } => {
+            let full = confine(root, path)?;
+            let existed = full.exists();
+            if let Some(parent) = full.parent() {
+                fs::create_dir_all(parent).map_err(|e| format!("cannot create the folder: {e}"))?;
+            }
+            fs::write(&full, content).map_err(|e| format!("cannot write the file: {e}"))?;
+            Ok(format!(
+                "{} {path} ({} bytes).",
+                if existed { "Overwrote" } else { "Created" },
+                content.len()
+            ))
+        }
+        Mutation::Replace { path, old, new } => {
+            let full = confine(root, path)?;
+            let text = read_text(&full)?;
+            fs::write(&full, text.replacen(old.as_str(), new, 1))
+                .map_err(|e| format!("cannot write the file: {e}"))?;
+            Ok(format!("Changed {path}."))
+        }
+        Mutation::Delete { path } => {
+            let full = confine(root, path)?;
+            let meta = fs::symlink_metadata(&full).map_err(|e| format!("cannot delete: {e}"))?;
+            if meta.is_dir() {
+                fs::remove_dir_all(&full).map_err(|e| format!("cannot delete the folder: {e}"))?;
+            } else {
+                fs::remove_file(&full).map_err(|e| format!("cannot delete the file: {e}"))?;
+            }
+            Ok(format!("Deleted {path}."))
+        }
+        Mutation::Run { command } => {
+            let spec = CheckSpec {
+                name: "agent command".to_string(),
+                command: command.clone(),
+            };
+            let result = run_check_scrubbed(&spec, root, COMMAND_TIMEOUT);
+            let status = match &result.status {
+                CheckStatus::Passed => "finished with exit code 0".to_string(),
+                CheckStatus::Failed(Some(code)) => format!("failed with exit code {code}"),
+                CheckStatus::Failed(None) => "was stopped by a signal".to_string(),
+                CheckStatus::TimedOut => {
+                    format!("was stopped after {} seconds", COMMAND_TIMEOUT.as_secs())
+                }
+                CheckStatus::NotRunnable(why) => return Err(format!("could not start: {why}")),
+            };
+            let mut text = format!("The command {status}.");
+            if !result.tail.is_empty() {
+                text.push_str("\nLast output lines:\n");
+                text.push_str(&result.tail.join("\n"));
+            }
+            Ok(text)
+        }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use serde_json::json;
+
+    fn dir() -> tempfile::TempDir {
+        tempfile::tempdir().unwrap()
+    }
+
+    #[test]
+    fn confine_accepts_plain_relative_paths() {
+        let d = dir();
+        assert!(confine(d.path(), "src/lib.rs").is_ok());
+        assert!(confine(d.path(), "./a.txt").is_ok());
+        assert!(confine(d.path(), "dir\\file.txt").is_ok());
+    }
+
+    #[test]
+    fn confine_refuses_escapes_and_protected_names() {
+        let d = dir();
+        for bad in [
+            "",
+            ".",
+            "../x",
+            "a/../../x",
+            "/etc/passwd",
+            ".env",
+            "sub/.env",
+            ".env.local",
+            ".git/config",
+            "a/.git/hooks/x",
+            ".triple-m/snapshots",
+            "keys/server.pem",
+            "id_rsa",
+        ] {
+            assert!(confine(d.path(), bad).is_err(), "{bad} should be refused");
+        }
+        assert!(confine(d.path(), ".env.example").is_ok());
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn confine_refuses_symbolic_links() {
+        let d = dir();
+        let outside = dir();
+        std::os::unix::fs::symlink(outside.path(), d.path().join("link")).unwrap();
+        assert!(confine(d.path(), "link/file.txt").is_err());
+    }
+
+    #[test]
+    fn write_creates_then_overwrites() {
+        let d = dir();
+        let m = Mutation::Write {
+            path: "a/b.txt".into(),
+            content: "one".into(),
+        };
+        assert!(apply(d.path(), &m).unwrap().starts_with("Created"));
+        let m2 = Mutation::Write {
+            path: "a/b.txt".into(),
+            content: "two".into(),
+        };
+        assert!(apply(d.path(), &m2).unwrap().starts_with("Overwrote"));
+        assert_eq!(fs::read_to_string(d.path().join("a/b.txt")).unwrap(), "two");
+    }
+
+    #[test]
+    fn replace_needs_exactly_one_match() {
+        let d = dir();
+        fs::write(d.path().join("f.txt"), "x = 1\ny = 1\nx = 1\n").unwrap();
+        let many = Mutation::Replace {
+            path: "f.txt".into(),
+            old: "x = 1".into(),
+            new: "x = 2".into(),
+        };
+        assert!(apply(d.path(), &many).unwrap_err().contains("2 times"));
+        let none = Mutation::Replace {
+            path: "f.txt".into(),
+            old: "z".into(),
+            new: "w".into(),
+        };
+        assert!(apply(d.path(), &none).unwrap_err().contains("not found"));
+        let one = Mutation::Replace {
+            path: "f.txt".into(),
+            old: "y = 1".into(),
+            new: "y = 9".into(),
+        };
+        apply(d.path(), &one).unwrap();
+        assert_eq!(
+            fs::read_to_string(d.path().join("f.txt")).unwrap(),
+            "x = 1\ny = 9\nx = 1\n"
+        );
+    }
+
+    #[test]
+    fn delete_removes_files_and_folders_but_not_protected_ones() {
+        let d = dir();
+        fs::write(d.path().join("a.txt"), "a").unwrap();
+        fs::create_dir_all(d.path().join("sub")).unwrap();
+        fs::write(d.path().join("sub/b.txt"), "b").unwrap();
+        apply(
+            d.path(),
+            &Mutation::Delete {
+                path: "a.txt".into(),
+            },
+        )
+        .unwrap();
+        apply(d.path(), &Mutation::Delete { path: "sub".into() }).unwrap();
+        assert!(!d.path().join("a.txt").exists());
+        assert!(!d.path().join("sub").exists());
+
+        fs::create_dir_all(d.path().join("keep")).unwrap();
+        fs::write(d.path().join("keep/.env"), "SECRET=1").unwrap();
+        let err = apply(
+            d.path(),
+            &Mutation::Delete {
+                path: "keep".into(),
+            },
+        )
+        .unwrap_err();
+        assert!(err.contains("protected"));
+        assert!(d.path().join("keep/.env").exists());
+        assert!(apply(d.path(), &Mutation::Delete { path: ".".into() }).is_err());
+        assert!(apply(
+            d.path(),
+            &Mutation::Delete {
+                path: "missing".into()
+            }
+        )
+        .is_err());
+    }
+
+    #[test]
+    fn refused_programs_are_refused() {
+        for cmd in [
+            vec!["sudo", "ls"],
+            vec!["rm", "-rf", "x"],
+            vec!["curl", "http://x"],
+            vec!["bash", "-c", "ls"],
+            vec!["C:\\Windows\\System32\\cmd.exe"],
+            vec!["/bin/ls"],
+            vec!["../tool"],
+            vec!["git", "push"],
+            vec!["git", "reset", "--hard"],
+            vec!["Powershell.EXE", "-c", "x"],
+        ] {
+            let cmd: Vec<String> = cmd.into_iter().map(String::from).collect();
+            assert!(check_command(&cmd).is_err(), "{cmd:?} should be refused");
+        }
+        for cmd in [
+            vec!["cargo", "test"],
+            vec!["npm", "install", "left-pad"],
+            vec!["git", "status"],
+            vec!["./gradlew", "build"],
+        ] {
+            let cmd: Vec<String> = cmd.into_iter().map(String::from).collect();
+            assert!(check_command(&cmd).is_ok(), "{cmd:?} should be allowed");
+        }
+    }
+
+    #[test]
+    fn a_command_runs_without_a_shell_and_without_secrets() {
+        let d = dir();
+        std::env::set_var("TRIPLE_M_TEST_API_KEY", "super-secret");
+        let command: Vec<String> = ["env"].iter().map(|s| s.to_string()).collect();
+        if let Ok(out) = apply(d.path(), &Mutation::Run { command }) {
+            assert!(out.contains("exit code 0"));
+            assert!(!out.contains("super-secret"));
+            assert!(!out.contains("TRIPLE_M_TEST_API_KEY"));
+        }
+        // Shell syntax is plain text to the program, never run.
+        let echo: Vec<String> = ["echo", "hi", ";", "touch", "pwned"]
+            .iter()
+            .map(|s| s.to_string())
+            .collect();
+        let _ = apply(d.path(), &Mutation::Run { command: echo });
+        assert!(!d.path().join("pwned").exists());
+    }
+
+    #[test]
+    fn a_missing_program_is_a_plain_error() {
+        let d = dir();
+        let command = vec!["definitely-not-a-program-xyz".to_string()];
+        let err = apply(d.path(), &Mutation::Run { command }).unwrap_err();
+        assert!(err.contains("could not start"));
+    }
+
+    #[test]
+    fn parse_reads_each_change_and_rejects_bad_input() {
+        let ok = parse_mutation("write_file", &json!({"path": "a", "content": "b"}), "").unwrap();
+        assert_eq!(
+            ok,
+            Mutation::Write {
+                path: "a".into(),
+                content: "b".into()
+            }
+        );
+        assert!(parse_mutation("write_file", &json!({"path": "a"}), "").is_err());
+        assert!(parse_mutation(
+            "replace_text",
+            &json!({"path": "a", "old": "", "new": "x"}),
+            ""
+        )
+        .is_err());
+        assert!(parse_mutation("run_command", &json!({"command": "ls"}), "").is_err());
+        assert!(parse_mutation("run_command", &json!({"command": []}), "").is_err());
+        assert!(parse_mutation("run_command", &json!({"command": ["a", 1]}), "").is_err());
+        let del = parse_mutation("delete_path", &json!({}), "old.txt").unwrap();
+        assert_eq!(
+            del,
+            Mutation::Delete {
+                path: "old.txt".into()
+            }
+        );
+        let big = "x".repeat(MAX_WRITE_BYTES + 1);
+        assert!(parse_mutation("write_file", &json!({"path": "a", "content": big}), "").is_err());
+    }
+
+    #[test]
+    fn read_and_list_skip_protected_files() {
+        let d = dir();
+        fs::write(d.path().join(".env"), "KEY=1").unwrap();
+        fs::write(d.path().join("a.txt"), "line1\nline2\n").unwrap();
+        fs::create_dir_all(d.path().join("target")).unwrap();
+        fs::write(d.path().join("target/x"), "x").unwrap();
+        let listing = list_files(d.path(), "").unwrap();
+        assert!(listing.contains("a.txt"));
+        assert!(!listing.contains(".env"));
+        assert!(!listing.contains("target"));
+        assert!(read_file(d.path(), ".env", 1).is_err());
+        assert_eq!(read_file(d.path(), "a.txt", 1).unwrap(), "line1\nline2\n");
+        assert!(read_file(d.path(), "a.txt", 2)
+            .unwrap()
+            .starts_with("line2"));
+    }
+
+    #[test]
+    fn a_long_file_is_read_in_pieces() {
+        let d = dir();
+        let body: String = (1..=500).map(|i| format!("line number {i}\n")).collect();
+        fs::write(d.path().join("big.txt"), &body).unwrap();
+        let first = read_file(d.path(), "big.txt", 1).unwrap();
+        assert!(first.len() < READ_CHUNK_BYTES + 200);
+        assert!(first.contains("Use \"start\""));
+    }
+
+    #[test]
+    fn describe_shows_the_exact_action() {
+        let m = Mutation::Run {
+            command: vec!["cargo".into(), "add".into(), "serde".into()],
+        };
+        assert_eq!(m.describe(), "RUN this command: cargo add serde");
+        assert!(Mutation::Delete { path: "x".into() }
+            .describe()
+            .starts_with("DELETE x"));
+    }
+}
