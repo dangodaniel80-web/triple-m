@@ -50,3 +50,17 @@ Please **don't open a public issue** for security problems. Use GitHub's private
 ## Supported versions
 
 None yet. The rebuild has not shipped a release.
+
+## Security review notes
+
+A review of the code found and fixed these. Each has a test.
+
+- **Restore could write outside the project.** A planted `.triple-m/snapshots` folder in a cloned repository could name `.git/hooks/...` or `.env` in its manifest, or a symbolic link could point out of the project. Restore now refuses those names, and refuses to write through any symbolic link, before it writes anything.
+- **Protected files reachable on Windows.** `.env::$DATA`, `.env.`, `.env ` and short names such as `ENV~1` name the protected file but passed a name check. Names with a colon, a trailing dot or space, or a `~number` are now refused.
+- **Refusal list could be walked around.** `git -c alias.x=!sh x`, `git --git-dir=. push`, `env rm -rf`, `xargs`, `timeout`, `find -delete` and similar are now refused. The list is still only a guard against mistakes. It is not a sandbox.
+- **More secret formats are removed** before text is sent: OpenAI project keys, Stripe keys, GitLab and npm tokens, Google OAuth tokens, JSON web tokens, and `NAME_PASSWORD=value` style lines. Provider error messages are cleaned the same way. More environment variables are hidden from commands the agent runs (names containing AUTH, PASS, SESSION, DATABASE_URL and others).
+- **Terminal escape codes.** Text from a model or a file could carry escape codes that hide or fake what the screen shows, including the approval question. Control characters are removed from everything shown, and from the approval text.
+- **A hostile `.env` could redirect your code.** `OLLAMA_HOST` pointing to another machine now needs `TRIPLE_M_ALLOW_REMOTE_OLLAMA=1`. Only the `.env` in the folder you run from is read, not those in parent folders. Do not run triple-m in a folder whose `.env` you did not write.
+- **Resource use.** A command's captured output keeps only its last 512 KB. A project holds at most 50 snapshots, and `node_modules`, `.venv`, `venv` and `__pycache__` are not copied, so a snapshot can still be taken in a JavaScript or Python project.
+
+Known limits: a command you allow can still do things the refusal list does not name (for example through `python`), and text inside files can steer a model. Windows legacy console behaviour has not been tested here.

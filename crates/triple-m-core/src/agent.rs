@@ -475,17 +475,45 @@ pub fn build_user_with(
 /// Groq refuses a reply that is not JSON and puts what the model wrote in `failed_generation`.
 /// In a friendly chat that text is simply the answer, so it is taken from the error.
 fn plain_answer_from_error(message: &str) -> Option<String> {
-    let start = message.find('{')?;
-    let end = message.rfind('}')?;
-    let value: Value = serde_json::from_str(message.get(start..=end)?).ok()?;
-    let text = value
-        .pointer("/error/failed_generation")
-        .and_then(Value::as_str)?
-        .trim();
+    let text = failed_generation_text(message)?;
+    let text = text.trim();
     if text.is_empty() || text.contains("\"action\"") {
         return None;
     }
     Some(text.to_string())
+}
+
+/// The `failed_generation` text in an error message. The message may have been cut short, so when
+/// it is no longer valid JSON the text is read directly, up to its closing quote or the end.
+fn failed_generation_text(message: &str) -> Option<String> {
+    if let (Some(start), Some(end)) = (message.find('{'), message.rfind('}')) {
+        if let Some(value) = message
+            .get(start..=end)
+            .and_then(|json| serde_json::from_str::<Value>(json).ok())
+        {
+            return value
+                .pointer("/error/failed_generation")
+                .and_then(Value::as_str)
+                .map(str::to_string);
+        }
+    }
+    const KEY: &str = "\"failed_generation\":\"";
+    let rest = &message[message.find(KEY)? + KEY.len()..];
+    let mut out = String::new();
+    let mut chars = rest.chars();
+    while let Some(c) = chars.next() {
+        match c {
+            '"' => break,
+            '\\' => match chars.next() {
+                Some('n') => out.push('\n'),
+                Some('t') => out.push('\t'),
+                Some(other) => out.push(other),
+                None => break,
+            },
+            other => out.push(other),
+        }
+    }
+    Some(out)
 }
 
 /// Asks the model, waiting and retrying when a free tier says its limit was reached.
@@ -735,9 +763,9 @@ object; reply with only the JSON object as plain text";
             }) => {
                 on_event(&AgentEvent::Decided {
                     number,
-                    tool: name.clone(),
-                    input: input.clone(),
-                    reason: reason.clone(),
+                    tool: crate::secrets::strip_controls(&name),
+                    input: crate::secrets::strip_controls(&input),
+                    reason: crate::secrets::strip_controls(&reason),
                 });
                 let specialist = run_specialist(root, &name, client);
                 if specialist.is_some() {
@@ -1520,5 +1548,15 @@ mod tests {
         ]);
         let outcome = run_agent(d.path(), "hey", &client, &fast(), &mut quiet);
         assert!(outcome.steps[0].failed);
+    }
+
+    #[test]
+    fn a_cut_short_error_still_gives_the_plain_answer() {
+        let cut = r#"Groq could not answer. (HTTP 400: {"error":{"message":"Parsing failed.","code":"output_parse_failed","failed_generation":"Hey there!\nWhat are we building?"#;
+        assert_eq!(
+            plain_answer_from_error(cut).unwrap(),
+            "Hey there!\nWhat are we building?"
+        );
+        assert!(plain_answer_from_error("no body here").is_none());
     }
 }

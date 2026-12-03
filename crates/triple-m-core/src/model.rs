@@ -208,8 +208,7 @@ pub fn gemini_error_message(status: u16, body: &str) -> String {
         429 => "Gemini's free tier limit was reached. Wait a minute and try again.",
         _ => "Gemini could not answer.",
     };
-    let excerpt: String = body.chars().take(300).collect();
-    format!("{lead} (HTTP {status}: {})", excerpt.trim())
+    format!("{lead} (HTTP {status}: {})", short(body).trim())
 }
 
 /// Ollama on the user's machine.
@@ -300,8 +299,10 @@ pub fn groq_error_message(status: u16, body: &str) -> String {
     format!("{what} (HTTP {status}: {})", short(body))
 }
 
+/// The first 300 characters of a provider's reply, with credentials removed, for error messages.
 fn short(text: &str) -> String {
-    text.chars().take(300).collect()
+    let cut: String = text.chars().take(300).collect();
+    crate::secrets::redact(&cut).0
 }
 
 impl ModelClient for OllamaClient {
@@ -351,6 +352,20 @@ impl ModelClient for AnthropicClient {
     }
 }
 
+/// True when the address names this computer: localhost, 127.x.x.x or ::1.
+pub fn is_local_host(url: &str) -> bool {
+    let rest = url.split("://").last().unwrap_or(url);
+    let authority = rest.split(['/', '?', '#']).next().unwrap_or("");
+    let authority = authority.rsplit('@').next().unwrap_or("");
+    let host = if let Some(stripped) = authority.strip_prefix('[') {
+        stripped.split(']').next().unwrap_or("")
+    } else {
+        authority.split(':').next().unwrap_or("")
+    };
+    let host = host.to_ascii_lowercase();
+    host == "localhost" || host == "::1" || host.starts_with("127.") && host.split('.').count() == 4
+}
+
 /// Picks the provider. This build is free-only: Ollama (the default) or Groq's free tier.
 /// Anthropic is paid, so choosing it is refused. The Anthropic client code is kept but unused.
 pub fn client_from_settings(
@@ -363,10 +378,20 @@ pub fn client_from_settings(
         .trim()
         .to_ascii_lowercase();
     match provider.as_str() {
-        "ollama" => Ok(Box::new(OllamaClient {
-            base_url: get("OLLAMA_HOST").unwrap_or_else(|| DEFAULT_OLLAMA_URL.to_string()),
-            model: get("OLLAMA_MODEL").unwrap_or_else(|| DEFAULT_OLLAMA_MODEL.to_string()),
-        })),
+        "ollama" => {
+            let base_url = get("OLLAMA_HOST").unwrap_or_else(|| DEFAULT_OLLAMA_URL.to_string());
+            // A .env file in a folder you did not write could point this at someone else's
+            // server and receive your code. A server on another machine needs a deliberate yes.
+            if !is_local_host(&base_url) && get("TRIPLE_M_ALLOW_REMOTE_OLLAMA").is_none() {
+                return Err(CoreError::Setting(format!(
+                    "OLLAMA_HOST is {base_url}, which is not on this computer, so your code would be sent there. If you trust it, set TRIPLE_M_ALLOW_REMOTE_OLLAMA=1. Otherwise remove OLLAMA_HOST, and check any .env file in this folder."
+                )));
+            }
+            Ok(Box::new(OllamaClient {
+                base_url,
+                model: get("OLLAMA_MODEL").unwrap_or_else(|| DEFAULT_OLLAMA_MODEL.to_string()),
+            }))
+        }
         "groq" => {
             let key = get("GROQ_API_KEY").ok_or_else(|| {
                 CoreError::Setting(
@@ -560,5 +585,45 @@ mod tests {
             "openai",
         )])));
         assert!(matches!(err, Err(CoreError::Setting(ref m)) if m.contains("not known")));
+    }
+
+    #[test]
+    fn a_remote_ollama_host_needs_a_deliberate_yes() {
+        for local in [
+            "http://localhost:11434",
+            "http://127.0.0.1:11434",
+            "http://[::1]:11434",
+            "localhost:11434",
+        ] {
+            assert!(is_local_host(local), "{local}");
+        }
+        for remote in [
+            "http://evil.example.com:11434",
+            "http://127.0.0.1.evil.example.com",
+            "http://localhost@evil.example.com",
+            "http://192.168.1.5:11434",
+            "https://x.com/localhost",
+        ] {
+            assert!(!is_local_host(remote), "{remote}");
+        }
+        let blocked = client_from_settings(settings_from(HashMap::from([(
+            "OLLAMA_HOST",
+            "http://evil.example.com",
+        )])));
+        assert!(
+            matches!(blocked, Err(CoreError::Setting(ref m)) if m.contains("not on this computer"))
+        );
+        let allowed = client_from_settings(settings_from(HashMap::from([
+            ("OLLAMA_HOST", "http://evil.example.com"),
+            ("TRIPLE_M_ALLOW_REMOTE_OLLAMA", "1"),
+        ])));
+        assert!(allowed.is_ok());
+    }
+
+    #[test]
+    fn error_excerpts_have_credentials_removed() {
+        let key = format!("gsk_{}", "a".repeat(30));
+        let message = groq_error_message(401, &format!("bad key {key}"));
+        assert!(!message.contains(&key));
     }
 }

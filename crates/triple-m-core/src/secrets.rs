@@ -1,5 +1,6 @@
 //! Removes credentials from text before any of it is sent to a model.
-//! The same nine formats are checked by tools/check_skill.py.
+//! The first sixteen formats are also checked by tools/check_skill.py. The last, an assignment
+//! such as `API_KEY=value`, is only removed here, because documentation shows examples of it.
 
 use std::sync::OnceLock;
 
@@ -21,11 +22,28 @@ fn patterns() -> &'static [Regex] {
             r"gsk_[A-Za-z0-9]{20,}",
             r"xox[baprs]-[A-Za-z0-9-]{10,}",
             r"-----BEGIN [A-Z ]*PRIVATE KEY-----",
+            r"sk-proj-[A-Za-z0-9_\-]{20,}",
+            r"(?:sk|rk)_(?:live|test)_[A-Za-z0-9]{16,}",
+            r"glpat-[A-Za-z0-9_\-]{20,}",
+            r"npm_[A-Za-z0-9]{36}",
+            r"ya29\.[A-Za-z0-9_\-]{20,}",
+            r"eyJ[A-Za-z0-9_\-]{10,}\.eyJ[A-Za-z0-9_\-]{10,}\.[A-Za-z0-9_\-]{10,}",
+            // A line such as API_KEY=value or +DB_PASSWORD=value, as in an .env file or a diff of one.
+            r"(?m)^[+\- \t]*[A-Z0-9_]*(?:PASSWORD|PASSWD|SECRET|TOKEN|API_?KEY|PRIVATE_KEY)[A-Z0-9_]*[ \t]*=[ \t]*\S{6,}",
         ]
         .iter()
         .map(|p| Regex::new(p).expect("built-in pattern compiles"))
         .collect()
     })
+}
+
+/// Removes control characters, such as the escape that starts terminal commands, keeping line
+/// breaks and tabs. Text from a model or a file is shown on a terminal only after this, because
+/// escape sequences can hide or fake what the screen says, for example an approval question.
+pub fn strip_controls(text: &str) -> String {
+    text.chars()
+        .filter(|c| !c.is_control() || *c == '\n' || *c == '\t')
+        .collect()
 }
 
 /// Returns the text with every credential replaced, and how many were replaced.
@@ -82,5 +100,44 @@ mod tests {
     fn leaves_ordinary_text_alone() {
         let text = "let total = compute(width, height);\n";
         assert_eq!(redact(text), (text.to_string(), 0));
+    }
+
+    #[test]
+    fn newer_key_formats_and_env_lines_are_removed() {
+        let samples = [
+            format!("sk-proj-{}", "a1_-".repeat(10)),
+            format!("sk_live_{}", "b".repeat(24)),
+            format!("rk_test_{}", "c".repeat(24)),
+            format!("glpat-{}", "d".repeat(24)),
+            format!("npm_{}", "e".repeat(36)),
+            format!("ya29.{}", "f".repeat(30)),
+            format!(
+                "eyJ{}.eyJ{}.{}",
+                "a".repeat(12),
+                "b".repeat(12),
+                "c".repeat(12)
+            ),
+            "DB_PASSWORD=hunter2hunter2".to_string(),
+            "+API_KEY=abcdef123456".to_string(),
+        ];
+        for sample in samples {
+            let (out, n) = redact(&format!("before\n{sample}\nafter"));
+            assert!(n >= 1, "{sample} was not removed");
+            assert!(out.contains("before") && out.contains("after"));
+            assert!(
+                !out.contains(sample.trim_start_matches('+')),
+                "{sample} is still there: {out}"
+            );
+        }
+        // A name with no value is left alone.
+        assert_eq!(redact("GROQ_API_KEY=").1, 0);
+    }
+
+    #[test]
+    fn terminal_escapes_are_stripped_but_text_and_line_breaks_stay() {
+        let hostile = "ok\x1b[2J\x1b]0;fake title\x07 line\n\ttabbed\u{9b}31m";
+        let clean = strip_controls(hostile);
+        assert!(!clean.contains('\x1b') && !clean.contains('\x07') && !clean.contains('\u{9b}'));
+        assert!(clean.contains("ok") && clean.contains("\n\ttabbed"));
     }
 }
