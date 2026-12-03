@@ -27,7 +27,7 @@ from typing import Iterator, NamedTuple
 # agents/, bin/, settings.json, .claude-plugin/, ...) fails, because a Claude Code plugin can run
 # or load it. triple-m is a program, not a plugin, so it has no plugin folder.
 TOP_LEVEL_ALLOWED = {
-    ".github", "tools", "crates", "docs",
+    ".github", "tools", "crates", "docs", "install",
     "README.md", "SECURITY.md", "LICENSE", ".gitignore",
     "Cargo.toml", "Cargo.lock", "problems.json", ".env.example",
 }

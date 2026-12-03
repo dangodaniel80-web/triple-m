@@ -58,5 +58,9 @@ check("local-only refuses a cloud model", code != 0 and "ocal-only" in out, out)
 code, out = run(["agent", "--root", os.path.join(root, "nope-missing"), "--goal", "hi"], root)
 check("a missing folder gives a clear error", code != 0 and "nope-missing" in out, out)
 
+home = tempfile.mkdtemp(prefix="tm home ")
+code, out = run(["doctor"], root, {"HOME": home, "APPDATA": home, "XDG_CONFIG_HOME": ""})
+check("doctor without a key says how to fix it", code != 0 and "triple-m setup" in out, out)
+
 print("\n%d failed" % len(failures))
 sys.exit(1 if failures else 0)

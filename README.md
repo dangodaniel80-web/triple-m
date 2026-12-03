@@ -6,33 +6,65 @@ Triple M (`triple-m`) is an AI agent that finds the everyday problems developers
 
 Early build. The command-line program can list the problem backlog, take snapshots and restore them, check dependencies against public registries, run project checks, check pattern rules, review a change with a model, and check a change against written rules. It can also explain a change to a reviewer, and run an autonomous agent that chooses its own steps and, if you allow it, edits, deletes, runs and installs. All seven problems in `problems.json` now have a capability.
 
-## Build and run
+## Install (about two minutes, nothing else to install)
+
+You need only two things. Both are free:
+
+1. **The triple-m download** for your system, from the repository's **Releases** page:
+   - Windows: `triple-m-windows-x64.zip`
+   - Mac (Apple chip): `triple-m-macos-arm64.tar.gz`
+   - Linux: `triple-m-linux-x64.tar.gz`
+
+   Each has a `.sha256` file next to it if you want to check the download.
+2. **A free Groq key.** Create one at https://console.groq.com. No card is needed.
+
+You do **not** need Rust, Python, Node or anything else to run triple-m. Your own projects may need their tools (for example Rust to run `cargo test`), and `triple-m doctor` tells you which are present.
+
+**Windows (Command Prompt)**
+
+1. Unzip the download.
+2. Double-click `install.cmd` in the unzipped folder, or run it from Command Prompt. It copies `triple-m.exe` to your user folder and adds it to *your* PATH. It needs no admin rights.
+3. Open a **new** Command Prompt and run:
+
+```bash
+triple-m setup
+triple-m doctor
+```
+
+**Mac and Linux (Terminal)**
+
+```bash
+tar xzf triple-m-*.tar.gz
+sh triple-m/install.sh
+triple-m setup
+triple-m doctor
+```
+
+The installer copies one file to `~/.local/bin` and tells you if that folder is not on your PATH yet.
+
+**What `setup` does:** it asks for your Groq key once. Nothing is shown while you type or paste it. It checks the key with Groq, then saves it in your own user folder (`%APPDATA%\triple-m\config.env` on Windows, `~/.config/triple-m/config.env` elsewhere). The key is not saved in a project, so it cannot be committed by accident, and it is never printed.
+
+**Then, in any project folder:**
+
+```bash
+triple-m
+```
+
+That opens the chat screen. Type `hello`, or tell it what to fix.
+
+**Warnings you may see:** the program is not signed yet. Windows SmartScreen may say "unrecognized app": choose **More info**, then **Run anyway**. A Mac may say it cannot check the developer; the installer clears that mark for this one file.
+
+**No release yet?** Downloads appear once a version tag (for example `v0.1.0`) is pushed, and then the `release` workflow builds all three. Until then, build from source (next section).
+
+## Build from source (for contributors)
 
 You need Rust (stable). Install it from https://rustup.rs.
 
 ```bash
-cargo build --workspace
-cargo run -p triple-m-cli -- list
-cargo test --workspace
+cargo build --release -p triple-m-cli
 ```
 
-On Windows, use the same commands in PowerShell or Command Prompt.
-
-## Run it on Windows without Rust
-
-You can download a ready-made `triple-m.exe` instead of building it.
-
-1. On GitHub, open the repository's **Actions** tab and choose **windows-build**.
-2. Click **Run workflow**. When the run finishes (a few minutes), open it and download **triple-m-windows** from the Artifacts list. It is a zip with `triple-m.exe` inside.
-3. Unzip it into a folder. Put your `.env` file in that same folder, because the program reads `.env` from the folder you run it in.
-4. In PowerShell, go to that folder and run it:
-
-```bash
-.\triple-m.exe list
-.\triple-m.exe review --root C:\path\to\your-project
-```
-
-The download is built by GitHub from this repository's code. It is not signed, so Windows may show a warning the first time you run it.
+The program is `target/release/triple-m` (`triple-m.exe` on Windows). Tests: `cargo test --workspace`.
 
 ## Free models
 

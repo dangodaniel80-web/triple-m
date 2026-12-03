@@ -47,3 +47,23 @@ jobs:
           if [ -f target/debug/triple-m.exe ]; then BIN=target/debug/triple-m.exe; fi
           PY=$(command -v python3 || command -v python)
           "$PY" tools/smoke.py "$BIN"
+
+      - name: Test the installer (Linux and macOS)
+        if: runner.os != 'Windows'
+        shell: bash
+        run: |
+          mkdir -p pkg && cp target/debug/triple-m install/install.sh pkg/
+          export TRIPLE_M_INSTALL_DIR="$RUNNER_TEMP/tm-bin"
+          sh pkg/install.sh
+          "$TRIPLE_M_INSTALL_DIR/triple-m" --version
+
+      - name: Test the installer (Windows)
+        if: runner.os == 'Windows'
+        shell: pwsh
+        run: |
+          New-Item -ItemType Directory -Force pkg | Out-Null
+          Copy-Item target/debug/triple-m.exe, install/install.ps1 pkg/
+          $env:LOCALAPPDATA = Join-Path $env:RUNNER_TEMP 'tm-local'
+          ./pkg/install.ps1 -NoPath
+          & (Join-Path $env:LOCALAPPDATA 'triple-m\bin\triple-m.exe') --version
+          if ($LASTEXITCODE -ne 0) { exit 1 }
