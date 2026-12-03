@@ -12,6 +12,7 @@ pub mod orchestrator;
 pub mod registry;
 pub mod review;
 pub mod rules;
+pub mod rules_review;
 pub mod runner;
 pub mod secrets;
 pub mod snapshot;
@@ -29,6 +30,7 @@ pub use orchestrator::{run_plan, run_plan_blocking, Limits, Step, StepReport};
 pub use registry::Registry;
 pub use review::DiffReview;
 pub use rules::{Rule, Violation};
+pub use rules_review::RulesReview;
 pub use runner::{run_with_timeout, DEFAULT_TIMEOUT};
 pub use snapshot::{Manifest, RestorePlan};
 
