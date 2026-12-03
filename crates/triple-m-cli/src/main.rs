@@ -490,6 +490,12 @@ fn run_agent_command(
     max_steps: Option<usize>,
 ) -> Result<()> {
     use std::io::IsTerminal;
+    if !root.is_dir() {
+        bail!(
+            "the folder {} does not exist. Give --root the real path of your project, not the example path.",
+            root.display()
+        );
+    }
     let changes = allow_changes || autonomous;
     let client = client_from_settings(|key| std::env::var(key).ok())?;
     let provider = client.provider().to_string();
