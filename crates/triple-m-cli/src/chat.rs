@@ -447,7 +447,11 @@ pub fn run(root: PathBuf) -> Result<()> {
                 "quit" | "exit" | "q" => break,
                 "help" | "?" => help(),
                 "model" => {
-                    println!("  Provider now answering: {}", client.provider());
+                    println!(
+                        "  Provider now answering: {} ({})",
+                        client.provider(),
+                        client.model_name()
+                    );
                     println!(
                         "  Your messages, the files it reads and the results of its commands are sent to this free cloud provider, with credentials removed first. If it is rate-limited or struggles, a second free model takes over and you are told."
                     );

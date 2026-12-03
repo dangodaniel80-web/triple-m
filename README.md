@@ -40,10 +40,22 @@ triple-m is free to run and uses free cloud models only. Nothing is paid, and th
 
 - **Groq (free tier), the default.** Create a free key yourself at https://console.groq.com and put `GROQ_API_KEY` in `.env`. The default model is `qwen/qwen3.8-27b`. It is on Groq's own model list, and it followed this program's edit instructions in testing. `openai/gpt-oss-120b` is a second strong free model with its own daily limit.
 - **Gemini (free tier).** Set `GEMINI_API_KEY` and `GEMINI_MODEL` (copy a current name from Google AI Studio). Not verified here, because Google's site was not reachable from my build environment.
+- **Power level.** The models run on the provider's computers, so your own PC's size does not matter. `TRIPLE_M_POWER=high` uses the largest free model (`openai/gpt-oss-120b`), `balanced` (default) uses `qwen/qwen3.8-27b`, and `low` uses the lightest and quickest (`openai/gpt-oss-20b`). `GROQ_MODEL` overrides it. `/model` shows which one is answering.
 - **`TRIPLE_M_PROVIDER=auto` (the default).** Uses Groq first. If it is rate-limited or keeps giving unusable replies, a second free model takes over (Gemini if you set it up, otherwise the second Groq model), and the screen tells you.
 - **Offline mode.** `triple-m --local-only ...` or `TRIPLE_M_LOCAL_ONLY=1` uses no model and asks no package registry, so triple-m itself sends nothing out. Only the offline checks work (`rules`, `snapshot`, `restore`, `checks`). A program the agent runs on your say-so can still use the network.
 
 triple-m is an agent that checks, reviews, explains and edits a project and keeps safety snapshots. It is not a code generator.
+
+## How the agent works like an engineer
+
+The agent follows a few engineering habits, written into its instructions and checked by the program:
+
+- It reads and finds the cause before it changes anything, and makes the smallest change that solves the goal.
+- A snapshot is taken before the first change, so you can go back.
+- **Proof before "done".** After it edits or deletes files, it may not finish until it has run something (the tests or the build). If it tries, it is sent back once. If nothing can be run, it must say plainly that the work was not verified.
+- It must not weaken or delete a test to make it pass, and its report says what it changed, what it ran and what that showed.
+
+These habits are in the spirit of "agentic engineering" and of [pstack](https://flaviocopes.com/pstack) (Lauren Tan's verification-first workflows for coding agents). triple-m does not include pstack's skills or code; the rules above are its own and are small.
 
 ## Check dependencies
 
