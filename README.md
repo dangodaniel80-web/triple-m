@@ -178,7 +178,7 @@ cargo run -p triple-m-cli -- agent --root path/to/repo
 cargo run -p triple-m-cli -- agent --root path/to/repo --goal "Check whether the new dependency is real"
 ```
 
-Read-only, it can use five tools, and only these: `changed_files`, `read_diff`, `read_rules`, `rules_check` and `dependency_check`. The model chooses which, in what order, and when to stop. It prints each step as it happens.
+Read-only, it can use these tools, and only these: `changed_files`, `read_diff`, `read_rules`, `rules_check`, `dependency_check`, and three that hand a job to another model call: `review_change`, `explain_change` and `check_written_rules` (the same jobs as the `review`, `explain` and `rules-review` commands, each one model call that sends the change to the model, credentials removed). The model chooses which, in what order, and when to stop. It prints each step as it happens.
 
 **By default it is autonomous:** it edits, deletes, runs commands and installs without asking. To change that:
 
