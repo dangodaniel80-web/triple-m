@@ -140,6 +140,23 @@ cargo run -p triple-m-cli -- rules-review --root path/to/repo
 - Each finding names the rule and quotes the offending line. The model's line numbers are often off by one or two, so trust the quoted line. A model can also be wrong, so read each finding before acting on it.
 - It is a separate review from the agent that wrote the code, using the same provider settings as `review`.
 
+## Use triple-m from Claude Code and other AI tools (MCP)
+
+`triple-m mcp --root path/to/project` runs triple-m as an MCP server on standard input and output, so tools that speak MCP can call it. It is started by the tool, not typed into.
+
+```bash
+# Claude Code (run from your project folder; the model settings go in with -e):
+claude mcp add triple-m -e TRIPLE_M_PROVIDER=groq -e GROQ_API_KEY=your-key -- triple-m mcp --root .
+```
+
+Other tools that take an MCP server entry use the same command: `triple-m` with the arguments `mcp --root <folder>`. Use the full path to `triple-m.exe` on Windows.
+
+- Tools offered: `snapshot`, `list_snapshots`, `restore_preview`, `check_rules`, `check_dependencies`, `review_change`, `explain_change`, `check_written_rules` and `investigate` (the read-only agent).
+- It never edits or deletes project files and never runs project commands. It writes only snapshots, in `.triple-m/snapshots`. A restore is a preview only: you apply it yourself with `triple-m restore`.
+- The caller cannot pick another folder: it works on the one `--root` given at start.
+- Tools that use a model send the uncommitted change to the model you configured, with credentials removed. Results have credentials removed too.
+- Standard output carries only protocol messages. Logs go to standard error.
+
 ## Interactive screen
 
 Run `triple-m` with no command (or `triple-m chat --root path/to/project`) to open a coloured, interactive screen. Type a goal in plain words and watch the agent work, step by step. The agent is the same one as the `agent` command, with the same limits and the same snapshot before the first change.
