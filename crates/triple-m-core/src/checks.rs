@@ -382,7 +382,13 @@ mod tests {
         let dir = tempfile::tempdir().unwrap();
         let spec = CheckSpec {
             name: "lots".into(),
-            command: vec!["seq".into(), "1".into(), "3000000".into()],
+            command: vec![
+                "seq".into(),
+                "-f".into(),
+                "%.0f".into(),
+                "1".into(),
+                "3000000".into(),
+            ],
         };
         let result = run_check(&spec, dir.path(), Duration::from_secs(60));
         assert!(result.status.is_pass());
