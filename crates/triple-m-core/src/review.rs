@@ -64,7 +64,7 @@ pub fn review_repo(root: &Path, client: &dyn ModelClient) -> Result<String, Stri
         return Ok("No uncommitted changes against HEAD. Nothing to review.".to_string());
     }
     let (clean, removed) = redact(&diff);
-    let (sent, truncated) = cap(&clean, DIFF_LIMIT_BYTES);
+    let (sent, truncated) = cap(&clean, client.max_input_bytes());
     let request = build_request(&sent);
     let reply = client.complete(&request).map_err(|e| e.to_string())?;
 

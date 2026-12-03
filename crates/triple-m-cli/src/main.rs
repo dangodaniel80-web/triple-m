@@ -14,7 +14,7 @@ use triple_m_core::snapshot::{self, DEFAULT_LIMIT_BYTES};
 
 use triple_m_core::{
     builtin_registry, check_dependencies, client_from_settings, run_plan_blocking, Backlog,
-    DiffReview, Limits, Outcome, Registry, Step,
+    Capability, DiffReview, Limits, Outcome, Registry, RulesReview, Step,
 };
 
 #[derive(Debug, Parser)]
@@ -71,6 +71,15 @@ enum Command {
         root: PathBuf,
     },
 
+    /// Check the uncommitted change against the written rules in AGENTS.md, CLAUDE.md and
+    /// rules.toml, using a model. Those rule files and the change are sent to the model, with
+    /// credentials removed first. With no written rules, nothing is sent.
+    RulesReview {
+        /// Git repository to review.
+        #[arg(long, default_value = ".")]
+        root: PathBuf,
+    },
+
     /// Find lines that break a rule in rules.toml. Exits 1 if any line breaks a rule.
     Rules {
         /// Project folder that holds rules.toml.
@@ -114,6 +123,7 @@ fn main() -> Result<()> {
         Command::Rules { root } => run_rules(&root),
         Command::Run { steps } => run_steps(&steps),
         Command::Review { root } => run_review(&root),
+        Command::RulesReview { root } => run_rules_review(&root),
     }
 }
 
@@ -407,18 +417,46 @@ fn run_steps(arguments: &[String]) -> Result<()> {
 fn run_review(root: &Path) -> Result<()> {
     let client = client_from_settings(|key| std::env::var(key).ok())?;
     let provider = client.provider().to_string();
+    let limit_kb = client.max_input_bytes() / 1000;
     println!(
         "This sends the uncommitted change in {} to {provider} for review.",
         root.display()
     );
-    println!("Credentials are removed first, and the diff is capped at 200 KB.");
+    println!("Credentials are removed first, and the diff is capped at {limit_kb} KB.");
+    run_model_step(
+        Box::new(DiffReview::new(Arc::from(client))),
+        root,
+        "review command",
+    )
+}
 
+fn run_rules_review(root: &Path) -> Result<()> {
+    let client = client_from_settings(|key| std::env::var(key).ok())?;
+    let provider = client.provider().to_string();
+    let limit_kb = client.max_input_bytes() / 1000;
+    println!(
+        "This sends the written rules (AGENTS.md, CLAUDE.md and the rule descriptions in rules.toml) and the uncommitted change in {} to {provider} for review.",
+        root.display()
+    );
+    println!(
+        "Credentials are removed first, and the total is capped at {limit_kb} KB. With no written rules, nothing is sent."
+    );
+    run_model_step(
+        Box::new(RulesReview::new(Arc::from(client))),
+        root,
+        "rules-review command",
+    )
+}
+
+/// Runs one model-backed capability on `root` and prints its report.
+fn run_model_step(capability: Box<dyn Capability>, root: &Path, reason: &str) -> Result<()> {
+    let id = capability.id().to_string();
     let mut registry = Registry::new();
-    registry.register(Box::new(DiffReview::new(Arc::from(client))))?;
+    registry.register(capability)?;
     let steps = vec![Step {
-        capability: "diff-review".to_string(),
+        capability: id.clone(),
         input: root.display().to_string(),
-        reason: "review command".to_string(),
+        reason: reason.to_string(),
     }];
     // A model reply can take minutes, so this step gets more time than the default.
     let limits = Limits {
@@ -432,6 +470,6 @@ fn run_review(root: &Path) -> Result<()> {
             println!("{text}");
             Ok(())
         }
-        Err(message) => bail!("review failed: {message}"),
+        Err(message) => bail!("{id} failed: {message}"),
     }
 }

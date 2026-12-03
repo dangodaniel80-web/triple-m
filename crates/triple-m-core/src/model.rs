@@ -14,6 +14,10 @@ pub const DEFAULT_OLLAMA_URL: &str = "http://localhost:11434";
 pub const DEFAULT_OLLAMA_MODEL: &str = "llama3.2";
 pub const GROQ_URL: &str = "https://api.groq.com/openai/v1/chat/completions";
 pub const DEFAULT_GROQ_MODEL: &str = "openai/gpt-oss-20b";
+/// Groq's free tier allows about 8,000 tokens per minute for this model, input and output
+/// together. Code runs near 3 bytes a token, so this keeps one request well inside the limit
+/// and leaves room for the reply.
+pub const GROQ_MAX_INPUT_BYTES: usize = 12_000;
 pub const ANTHROPIC_URL: &str = "https://api.anthropic.com/v1/messages";
 pub const ANTHROPIC_VERSION: &str = "2026-10-21";
 pub const ANTHROPIC_MODEL: &str = "claude-opus-5-5";
@@ -34,6 +38,11 @@ pub trait ModelClient: Send + Sync {
     fn provider(&self) -> &str;
     /// Sends the request and returns the reply text.
     fn complete(&self, request: &ChatRequest) -> Result<String, CoreError>;
+    /// The most bytes of material (diff, and rules) sent in one request. A provider with a
+    /// small free-tier limit lowers this.
+    fn max_input_bytes(&self) -> usize {
+        crate::review::DIFF_LIMIT_BYTES
+    }
 }
 
 /// The JSON body for an Ollama chat request (no streaming).
@@ -124,6 +133,10 @@ impl ModelClient for GroqClient {
         "groq"
     }
 
+    fn max_input_bytes(&self) -> usize {
+        GROQ_MAX_INPUT_BYTES
+    }
+
     fn complete(&self, request: &ChatRequest) -> Result<String, CoreError> {
         let body = openai_body(&self.model, request);
         let auth = format!("Bearer {}", self.api_key);
@@ -132,7 +145,7 @@ impl ModelClient for GroqClient {
         if status != 200 {
             return Err(CoreError::Model {
                 provider: "groq".into(),
-                message: format!("HTTP {status}: {}", short(&text)),
+                message: groq_error_message(status, &text),
             });
         }
         parse_openai_reply(&text).map_err(|message| CoreError::Model {
@@ -196,6 +209,17 @@ fn post(
         .read_to_string()
         .map_err(|e| fail(e.to_string()))?;
     Ok((status, text))
+}
+
+/// A plain sentence for a failed Groq request, with the HTTP status and a short excerpt.
+pub fn groq_error_message(status: u16, body: &str) -> String {
+    let what = match status {
+        401 | 403 => "Groq did not accept the key. Check GROQ_API_KEY in your .env file.",
+        413 => "The request was too large for Groq's free tier. Review a smaller change.",
+        429 => "Groq's free tier limit was reached. Wait a minute and try again, or review a smaller change.",
+        _ => "Groq could not answer.",
+    };
+    format!("{what} (HTTP {status}: {})", short(body))
 }
 
 fn short(text: &str) -> String {
@@ -338,6 +362,14 @@ mod tests {
     fn ollama_is_the_default_provider() {
         let client = client_from_settings(settings_from(HashMap::new())).unwrap();
         assert_eq!(client.provider(), "ollama");
+    }
+
+    #[test]
+    fn groq_errors_are_plain_sentences() {
+        assert!(groq_error_message(429, "{}").contains("limit was reached"));
+        assert!(groq_error_message(413, "{}").contains("too large"));
+        assert!(groq_error_message(401, "{}").contains("GROQ_API_KEY"));
+        assert!(groq_error_message(500, "{}").contains("HTTP 500"));
     }
 
     #[test]
