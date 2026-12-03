@@ -102,10 +102,9 @@ cargo run -p triple-m-cli -- run dependency-check=Cargo.toml rules-check=path/to
 cargo run -p triple-m-cli -- review --root path/to/repo
 ```
 
-- **Ollama is the default.** It runs on your machine and is free. Install it from https://ollama.com, then run `ollama pull llama3.2`. Set `OLLAMA_MODEL` to use another model.
-- **Anthropic is optional and paid.** Set `TRIPLE_M_PROVIDER=anthropic` and `ANTHROPIC_API_KEY`, which you get from the Claude Console. The key is read from the environment or `.env` only, and is never printed.
+- **Free only.** The tool uses Ollama, which runs on your machine. Install it from https://ollama.com, then run `ollama pull llama3.2`. Set `OLLAMA_MODEL` to use another model. Paid providers are disabled in this build.
 - Credentials are removed from the diff before it is sent. The diff is capped at 200 KB.
-- The command says which provider receives the diff before it sends anything. The review names that provider.
+- The command says that the diff goes to Ollama on your machine before it runs.
 - Settings can go in a `.env` file in the folder you run the command from. Copy `.env.example` to start.
 
 ## Problems

@@ -186,8 +186,8 @@ impl ModelClient for AnthropicClient {
     }
 }
 
-/// Picks the provider from settings. `get` reads one setting, for example from the environment.
-/// Ollama is used unless `TRIPLE_M_PROVIDER` says `anthropic`, which also needs `ANTHROPIC_API_KEY`.
+/// Picks the provider. This build is free-only: it always uses Ollama on the user's machine.
+/// Anthropic is paid, so choosing it is refused. The Anthropic client code is kept but unused.
 pub fn client_from_settings(
     raw: impl Fn(&str) -> Option<String>,
 ) -> Result<Box<dyn ModelClient>, CoreError> {
@@ -202,22 +202,11 @@ pub fn client_from_settings(
             base_url: get("OLLAMA_HOST").unwrap_or_else(|| DEFAULT_OLLAMA_URL.to_string()),
             model: get("OLLAMA_MODEL").unwrap_or_else(|| DEFAULT_OLLAMA_MODEL.to_string()),
         })),
-        "anthropic" => {
-            let key = get("ANTHROPIC_API_KEY")
-                .filter(|k| !k.trim().is_empty())
-                .ok_or_else(|| {
-                    CoreError::Setting(
-                        "TRIPLE_M_PROVIDER is anthropic but ANTHROPIC_API_KEY is not set"
-                            .to_string(),
-                    )
-                })?;
-            Ok(Box::new(AnthropicClient::new(
-                key,
-                get("ANTHROPIC_MODEL").unwrap_or_else(|| ANTHROPIC_MODEL.to_string()),
-            )))
-        }
+        "anthropic" => Err(CoreError::Setting(
+            "Anthropic is disabled in this build because it is paid. Use TRIPLE_M_PROVIDER=ollama or leave it blank.".to_string(),
+        )),
         other => Err(CoreError::Setting(format!(
-            "TRIPLE_M_PROVIDER '{other}' is not known: use ollama or anthropic"
+            "TRIPLE_M_PROVIDER '{other}' is not known: use ollama"
         ))),
     }
 }
