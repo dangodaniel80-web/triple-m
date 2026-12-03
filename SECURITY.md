@@ -14,6 +14,10 @@ Triple M is being rebuilt from an instructions-only skill into a program that ru
 - **The check doesn't block anything by itself.** It marks a change as failing. Branch protection (step 1 of the checklist) is what stops a failing change from reaching `main`.
 - **Locked-down automation.** The check runs with a read-only token.
 
+## What the agent can and cannot do
+
+The `agent` command runs a model in a loop. Version 1 is read-only. It can read the uncommitted change, the written rules and dependency files. It cannot write files, delete files, run commands or install anything, and it has no tool for any of these. Its steps and model calls are capped in code. Credentials are removed from everything it sends.
+
 ## Maintainer checklist
 
 These settings need the repo owner's GitHub account. Do them once.

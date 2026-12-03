@@ -142,6 +142,11 @@ impl ModelClient for GroqClient {
         let auth = format!("Bearer {}", self.api_key);
         let headers = [("Authorization", auth.as_str())];
         let (status, text) = post("groq", GROQ_URL, &headers, &body)?;
+        if status == 400 {
+            if let Some(reply) = recover_function_call(&text) {
+                return Ok(reply);
+            }
+        }
         if status != 200 {
             return Err(CoreError::Model {
                 provider: "groq".into(),
@@ -209,6 +214,27 @@ fn post(
         .read_to_string()
         .map_err(|e| fail(e.to_string()))?;
     Ok((status, text))
+}
+
+/// Some Groq models answer in their own function-call format even when no functions were offered.
+/// Groq then refuses the reply with a `tool_use_failed` error, but the error holds what the model
+/// wrote. This reads that call back as a plain JSON reply: `{"name": "x", "arguments": {...}}`
+/// becomes `{"action": "x", ...}`, keeping an `action` the model already gave. Any other error
+/// returns `None`.
+pub fn recover_function_call(body: &str) -> Option<String> {
+    let value: Value = serde_json::from_str(body).ok()?;
+    if value.pointer("/error/code")?.as_str()? != "tool_use_failed" {
+        return None;
+    }
+    let generated = value.pointer("/error/failed_generation")?.as_str()?;
+    let call: Value = serde_json::from_str(generated).ok()?;
+    let name = call.get("name")?.as_str()?;
+    let mut arguments = call.get("arguments").cloned().unwrap_or_else(|| json!({}));
+    arguments
+        .as_object_mut()?
+        .entry("action")
+        .or_insert_with(|| json!(name));
+    Some(arguments.to_string())
 }
 
 /// A plain sentence for a failed Groq request, with the HTTP status and a short excerpt.
@@ -362,6 +388,23 @@ mod tests {
     fn ollama_is_the_default_provider() {
         let client = client_from_settings(settings_from(HashMap::new())).unwrap();
         assert_eq!(client.provider(), "ollama");
+    }
+
+    #[test]
+    fn a_rejected_function_call_is_read_back_as_a_reply() {
+        // The shape Groq returned, with the model's own call inside.
+        let body = r#"{"error":{"message":"Tool choice is none, but model called a tool","type":"invalid_request_error","code":"tool_use_failed","failed_generation":"{\"name\": \"read_diff\", \"arguments\": {\"input\":\"Cargo.toml\",\"reason\":\"Get added dependency\"}}"}}"#;
+        let reply: Value = serde_json::from_str(&recover_function_call(body).unwrap()).unwrap();
+        assert_eq!(reply["action"], "read_diff");
+        assert_eq!(reply["input"], "Cargo.toml");
+        // An action the model already wrote is kept.
+        let with_action = r#"{"error":{"code":"tool_use_failed","failed_generation":"{\"name\": \"changed_files\", \"arguments\": {\"action\":\"changed_files\",\"input\":\"\"}}"}}"#;
+        let reply: Value =
+            serde_json::from_str(&recover_function_call(with_action).unwrap()).unwrap();
+        assert_eq!(reply["action"], "changed_files");
+        // Other errors are not recovered.
+        assert!(recover_function_call(r#"{"error":{"code":"rate_limit_exceeded"}}"#).is_none());
+        assert!(recover_function_call("not json").is_none());
     }
 
     #[test]
