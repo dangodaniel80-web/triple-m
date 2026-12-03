@@ -547,8 +547,8 @@ fn call_model(
             Err(e) => {
                 let message = e.to_string();
                 // A daily limit will not clear in a minute, so waiting for it is pointless.
-                let daily = message.contains("tokens per day") || message.contains("(TPD)");
-                if message.contains("limit was reached") && !daily && attempt < config.retries {
+                let daily = crate::model::is_daily_limit(&message);
+                if crate::model::is_rate_limit(&message) && !daily && attempt < config.retries {
                     attempt += 1;
                     on_event(&AgentEvent::Waiting {
                         seconds: config.retry_wait.as_secs(),
@@ -651,8 +651,16 @@ Try another way, or finish and explain."
             }
             let result = apply(root, &mutation)?;
             state.changes += 1;
-            // Running a command is the proof; editing or deleting files makes the work unproven.
-            state.unverified = !matches!(mutation, Mutation::Run { .. });
+            // A command that finished with exit code 0 is the proof. Editing or deleting files
+            // makes the work unproven. A command that failed or timed out proves nothing, so it
+            // leaves things as they were.
+            if matches!(mutation, Mutation::Run { .. }) {
+                if result.starts_with("The command finished with exit code 0") {
+                    state.unverified = false;
+                }
+            } else {
+                state.unverified = true;
+            }
             Ok(result)
         }
     }
@@ -792,8 +800,9 @@ object; reply with only the JSON object as plain text";
                 if changes_allowed && state.unverified && !state.verify_asked && number < max_steps
                 {
                     state.verify_asked = true;
-                    let problem = "you changed files but have not run anything since. Run the \
-project's tests or build (or another command that proves the change works) now, fix what it \
+                    let problem =
+                        "you changed files but no command has finished successfully since. Run \
+the project's tests or build (or another command that proves the change works) now, fix what it \
 shows, then finish. If nothing can be run, finish and say plainly that it was not verified";
                     on_event(&AgentEvent::Invalid {
                         number,
@@ -1502,7 +1511,9 @@ mod tests {
         assert!(outcome.finished);
         assert_eq!(outcome.steps[1].tool, "(finish)");
         assert!(outcome.steps[1].failed);
-        assert!(outcome.steps[1].observation.contains("not run anything"));
+        assert!(outcome.steps[1]
+            .observation
+            .contains("no command has finished successfully"));
         assert_eq!(outcome.steps[2].tool, "run_command");
     }
 
@@ -1520,6 +1531,46 @@ mod tests {
         );
         assert!(outcome.finished);
         assert_eq!(outcome.steps.len(), 2);
+    }
+
+    #[test]
+    fn a_failed_command_is_not_proof() {
+        let d = scratch();
+        let (outcome, _, _) = run_changes(
+            d.path(),
+            &[
+                r#"{"action":"write_file","path":"n.txt","content":"x"}"#,
+                r#"{"action":"run_command","command":["git","no-such-subcommand"]}"#,
+                FINISH,
+                FINISH,
+            ],
+            true,
+        );
+        assert!(outcome.steps[1].observation.contains("failed"));
+        assert_eq!(
+            outcome.steps[2].tool, "(finish)",
+            "a failed run must not count as proof"
+        );
+    }
+
+    #[test]
+    fn a_refused_change_never_asks_for_proof() {
+        let d = scratch();
+        let (outcome, _, _) = run_changes(
+            d.path(),
+            &[
+                r#"{"action":"write_file","path":"n.txt","content":"x"}"#,
+                FINISH,
+            ],
+            false,
+        );
+        assert!(outcome.finished);
+        assert_eq!(outcome.changes, 0);
+        assert_eq!(
+            outcome.steps.len(),
+            1,
+            "nothing was changed, so nothing to prove"
+        );
     }
 
     #[test]
