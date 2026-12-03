@@ -1,27 +1,20 @@
 #!/usr/bin/env python3
-"""Security checks for the triple-m skill repository.
+"""Security checks for the triple-m repository.
 
 Run:  python3 tools/check_skill.py [repo_root]
 
 Fails (exit 1) when:
-  repo-layout      the repo holds anything outside a fixed list of top-level entries, the plugin
-                   folder holds anything but its two manifests, or skills/ holds anything but triple-m/
+  repo-layout      the repo holds anything outside a fixed list of top-level entries, or the plugin
+                   folder holds anything but its two manifests
                    (this keeps out hooks, MCP servers, commands, agents and other files a Claude
                    Code plugin could execute or load)
   plugin-manifest  a plugin manifest has a key outside a fixed list (for example hooks or
                    mcpServers), a plugin entry points anywhere but this repo, or the JSON is invalid
-  skill-files      anything under skills/ is a symlink, is not a regular .md file, is executable,
-                   is not valid UTF-8 text, or starts with a script header (#!)
   invisible-chars  any text file contains invisible formatting characters or variation selectors
-  hidden-comments  a file under skills/ contains an HTML comment (hidden on GitHub, read by agents)
-  frontmatter      skills/triple-m/SKILL.md has a missing or invalid header
   secrets          any text file contains something that looks like a common credential format
-  no-urls          a file under skills/ contains a web address (http(s)://, //host, www., or a bare
-                   domain with a common ending such as .com)
-  skill-size       SKILL.md is longer than 500 lines
-  license          LICENSE is missing, or skills/triple-m/LICENSE.md is missing or differs from it
+  license          the root LICENSE file is missing
 
-Standard library only. This file is never part of the installed skill.
+Standard library only.
 """
 
 from __future__ import annotations
@@ -29,28 +22,24 @@ from __future__ import annotations
 import json
 import os
 import re
-import stat
 import sys
 import unicodedata
 from pathlib import Path
 from typing import Iterator, NamedTuple
 
-SKILL_NAME = "triple-m"
-SKILLS_ROOT = "skills"
 PLUGIN_DIR = ".claude-plugin"
-MAX_SKILL_LINES = 500
-MAX_NAME_LEN = 64
-MAX_DESCRIPTION_LEN = 1024
-NAME_RE = re.compile(r"^[a-z0-9]+(-[a-z0-9]+)*$")
 
 # Top-level entries allowed in the repo. Anything else (hooks/, .mcp.json, commands/,
 # agents/, bin/, settings.json, ...) fails, because a Claude Code plugin can run or load it.
 TOP_LEVEL_ALLOWED = {
-    PLUGIN_DIR, ".github", SKILLS_ROOT, "tools",
+    PLUGIN_DIR, ".github", "skills", "tools", "crates", "docs",
     "README.md", "SECURITY.md", "LICENSE", ".gitignore",
+    "Cargo.toml", "Cargo.lock", "problems.json", ".env.example",
 }
-# Local-only, git-ignored folders that are never published.
-TOP_LEVEL_IGNORED = {".git", ".superpowers"}
+# Local-only, git-ignored entries that are never published. Their names are not checked
+# against the allowlist. Note: a file listed here is still scanned for secrets, and a
+# folder listed here is not walked at all (build output in target/ is never scanned).
+TOP_LEVEL_IGNORED = {".git", ".superpowers", "target", ".triple-m", ".env"}
 PLUGIN_DIR_ALLOWED = {"plugin.json", "marketplace.json"}
 
 PLUGIN_KEYS = {
@@ -62,17 +51,6 @@ MARKETPLACE_ENTRY_KEYS = {
     "name", "source", "description", "category", "tags", "version",
     "author", "homepage", "repository", "license", "keywords",
 }
-
-URL_PATTERNS = (
-    re.compile(r"https?://", re.IGNORECASE),
-    re.compile(r"(?<![\w:/])//[a-z0-9-]+\.[a-z]", re.IGNORECASE),
-    re.compile(r"\bwww\.", re.IGNORECASE),
-    re.compile(
-        r"\b[a-z0-9][a-z0-9-]*\.(?:com|net|org|io|co|info|biz|xyz|app|dev|ly|me|gov|edu"
-        r"|ai|site|online|link|click|top|shop|store)\b",
-        re.IGNORECASE,
-    ),
-)
 
 # Variation selectors are not "format" characters but can carry hidden text the same way.
 VARIATION_SELECTOR_RANGES = ((0xFE00, 0xFE0F), (0xE0100, 0xE01EF))
@@ -100,21 +78,16 @@ def _rel(root: Path, path: Path) -> str:
     return path.relative_to(root).as_posix()
 
 
-def _in_skills(root: Path, path: Path) -> bool:
-    return path.relative_to(root).parts[:1] == (SKILLS_ROOT,)
-
-
 def _iter_files(root: Path) -> Iterator[Path]:
     """Every file in the repo except git metadata and local scratch. Never follows symlinks.
 
-    Inside skills/ nothing is skipped. Elsewhere, Python bytecode caches are skipped.
+    Python bytecode caches are skipped.
     """
     for dirpath, dirnames, filenames in os.walk(root, followlinks=False):
         here = Path(dirpath)
         if here == root:
             dirnames[:] = [d for d in dirnames if d not in TOP_LEVEL_IGNORED]
-        elif not _in_skills(root, here):
-            dirnames[:] = [d for d in dirnames if d != "__pycache__"]
+        dirnames[:] = [d for d in dirnames if d != "__pycache__"]
         dirnames.sort()
         for name in sorted(filenames):
             yield here / name
@@ -148,12 +121,6 @@ def check_repo_layout(root: Path) -> list[Problem]:
             if entry not in PLUGIN_DIR_ALLOWED:
                 problems.append(Problem("repo-layout", "%s/%s" % (PLUGIN_DIR, entry), 0,
                                         "only plugin.json and marketplace.json are allowed here"))
-    skills = root / SKILLS_ROOT
-    if skills.is_dir():
-        for entry in sorted(os.listdir(skills)):
-            if entry != SKILL_NAME:
-                problems.append(Problem("repo-layout", "%s/%s" % (SKILLS_ROOT, entry), 0,
-                                        "skills/ may only contain the '%s' folder" % SKILL_NAME))
     return problems
 
 
@@ -197,37 +164,6 @@ def check_plugin_manifest(root: Path) -> list[Problem]:
     return problems
 
 
-def check_skill_files(root: Path) -> list[Problem]:
-    problems = []
-    skills = root / SKILLS_ROOT
-    if not skills.is_dir():
-        return problems
-    for dirpath, dirnames, filenames in os.walk(skills, followlinks=False):
-        here = Path(dirpath)
-        for name in sorted(dirnames):
-            if (here / name).is_symlink():
-                problems.append(Problem("skill-files", _rel(root, here / name), 0, "symlinks are not allowed in the skill"))
-        for name in sorted(filenames):
-            path = here / name
-            rel = _rel(root, path)
-            if path.is_symlink():
-                problems.append(Problem("skill-files", rel, 0, "symlinks are not allowed in the skill"))
-                continue
-            if not stat.S_ISREG(path.lstat().st_mode):
-                problems.append(Problem("skill-files", rel, 0, "only regular files are allowed in the skill"))
-                continue
-            if path.suffix.lower() != ".md":
-                problems.append(Problem("skill-files", rel, 0, "only .md files are allowed in the skill"))
-            if path.lstat().st_mode & (stat.S_IXUSR | stat.S_IXGRP | stat.S_IXOTH):
-                problems.append(Problem("skill-files", rel, 0, "file must not be executable"))
-            text = _read_text(path)
-            if text is None:
-                problems.append(Problem("skill-files", rel, 0, "file must be valid UTF-8 text"))
-            elif text.startswith("#!"):
-                problems.append(Problem("skill-files", rel, 1, "script header (#!) is not allowed in the skill"))
-    return problems
-
-
 def check_invisible_chars(root: Path) -> list[Problem]:
     problems = []
     for path in _iter_files(root):
@@ -239,79 +175,6 @@ def check_invisible_chars(root: Path) -> list[Problem]:
             if hidden:
                 problems.append(Problem("invisible-chars", _rel(root, path), number,
                                         "invisible character U+%04X" % ord(hidden[0])))
-    return problems
-
-
-def _skill_text_lines(root: Path) -> Iterator[tuple[str, int, str]]:
-    for path in _iter_files(root):
-        if not _in_skills(root, path):
-            continue
-        text = _read_text(path)
-        if text is None:
-            continue
-        for number, line in enumerate(text.splitlines(), start=1):
-            yield _rel(root, path), number, line
-
-
-def check_hidden_comments(root: Path) -> list[Problem]:
-    return [
-        Problem("hidden-comments", rel, number, "HTML comments are not allowed inside the skill")
-        for rel, number, line in _skill_text_lines(root)
-        if "<!--" in line
-    ]
-
-
-def _parse_frontmatter(text: str) -> dict[str, str] | None:
-    lines = text.splitlines()
-    if not lines or lines[0].strip() != "---":
-        return None
-    try:
-        end = next(i for i in range(1, len(lines)) if lines[i].strip() == "---")
-    except StopIteration:
-        return None
-    fields: dict[str, str] = {}
-    i = 1
-    while i < end:
-        line = lines[i]
-        i += 1
-        if not line.strip() or line[0].isspace() or ":" not in line:
-            continue
-        key, value = line.split(":", 1)
-        value = value.strip()
-        if value in (">", "|", ">-", "|-"):
-            block = []
-            while i < end and (not lines[i].strip() or lines[i][0].isspace()):
-                block.append(lines[i].strip())
-                i += 1
-            value = " ".join(part for part in block if part)
-        elif len(value) >= 2 and value[0] == value[-1] and value[0] in "\"'":
-            value = value[1:-1]
-        fields[key.strip()] = value
-    return fields
-
-
-def check_frontmatter(root: Path) -> list[Problem]:
-    skill_md = root / SKILLS_ROOT / SKILL_NAME / "SKILL.md"
-    rel = "%s/%s/SKILL.md" % (SKILLS_ROOT, SKILL_NAME)
-    if not skill_md.is_file() or skill_md.is_symlink():
-        return [Problem("frontmatter", rel, 0, "SKILL.md is missing")]
-    fields = _parse_frontmatter(_read_text(skill_md) or "")
-    if fields is None:
-        return [Problem("frontmatter", rel, 1, "missing --- header block")]
-    problems = []
-    name = fields.get("name", "")
-    description = fields.get("description", "")
-    if not name:
-        problems.append(Problem("frontmatter", rel, 0, "name is required"))
-    else:
-        if not NAME_RE.match(name) or len(name) > MAX_NAME_LEN:
-            problems.append(Problem("frontmatter", rel, 0, "name must be lowercase letters, digits and hyphens, at most 64 characters"))
-        if name != SKILL_NAME:
-            problems.append(Problem("frontmatter", rel, 0, "name must match the folder name '%s'" % SKILL_NAME))
-    if not description:
-        problems.append(Problem("frontmatter", rel, 0, "description is required"))
-    elif len(description) > MAX_DESCRIPTION_LEN:
-        problems.append(Problem("frontmatter", rel, 0, "description is longer than 1024 characters"))
     return problems
 
 
@@ -328,42 +191,12 @@ def check_secrets(root: Path) -> list[Problem]:
     return problems
 
 
-def check_no_urls(root: Path) -> list[Problem]:
-    return [
-        Problem("no-urls", rel, number, "web addresses are not allowed inside the skill")
-        for rel, number, line in _skill_text_lines(root)
-        if any(pattern.search(line) for pattern in URL_PATTERNS)
-    ]
-
-
-def check_skill_size(root: Path) -> list[Problem]:
-    skill_md = root / SKILLS_ROOT / SKILL_NAME / "SKILL.md"
-    text = _read_text(skill_md) if skill_md.is_file() else None
-    if text is None:
-        return []
-    count = len(text.splitlines())
-    if count > MAX_SKILL_LINES:
-        rel = "%s/%s/SKILL.md" % (SKILLS_ROOT, SKILL_NAME)
-        return [Problem("skill-size", rel, 0, "%d lines; the limit is %d" % (count, MAX_SKILL_LINES))]
-    return []
-
-
 def check_license(root: Path) -> list[Problem]:
-    """The MIT text must be at the repo root (for GitHub) and inside the skill folder,
-    because installers copy only the skill folder and MIT requires the notice in every copy."""
+    """The MIT text must be at the repo root so GitHub and installers can show it."""
     root_license = root / "LICENSE"
-    skill_rel = "%s/%s/LICENSE.md" % (SKILLS_ROOT, SKILL_NAME)
-    skill_license = root / skill_rel
-    root_text = _read_text(root_license) if root_license.is_file() else None
-    skill_text = _read_text(skill_license) if skill_license.is_file() else None
-    problems = []
-    if root_text is None:
-        problems.append(Problem("license", "LICENSE", 0, "LICENSE is missing"))
-    if skill_text is None:
-        problems.append(Problem("license", skill_rel, 0, "the skill folder must carry the license text"))
-    if root_text is not None and skill_text is not None and root_text != skill_text:
-        problems.append(Problem("license", skill_rel, 0, "must be identical to LICENSE"))
-    return problems
+    if not root_license.is_file() or _read_text(root_license) is None:
+        return [Problem("license", "LICENSE", 0, "LICENSE is missing")]
+    return []
 
 
 def check_repo(root: Path) -> list[Problem]:
@@ -373,13 +206,8 @@ def check_repo(root: Path) -> list[Problem]:
         check_license,
         check_repo_layout,
         check_plugin_manifest,
-        check_skill_files,
         check_invisible_chars,
-        check_hidden_comments,
-        check_frontmatter,
         check_secrets,
-        check_no_urls,
-        check_skill_size,
     ):
         problems.extend(check(root))
     return problems

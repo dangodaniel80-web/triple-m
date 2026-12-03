@@ -1,147 +1,135 @@
 # Triple M
 
-**Stop researching. Get one clear answer.**
+Triple M (`triple-m`) is an AI agent that finds the everyday problems developers have with AI tools and solves them, one capability at a time.
 
-**Triple M** (`triple-m`) is a free skill for AI agents: Claude Code, the Claude apps, Codex, Antigravity, Gemini CLI, Cursor and other agents that support Agent Skills. Ask it which option to choose, or what's true about something. It searches the web, keeps only what changes the decision, and gives you **one recommendation**, with confidence, what it's unsure about and sources. When it can't confirm something, **it tells you instead of guessing**.
+## Status
 
-It works on any topic, and it has built-in guidance (deciding factors, sources to trust first, red flags) for 16 industries:
-1. Agriculture, Forestry, and Fishing
-2. Mining, Quarrying, and Energy
-3. Manufacturing
-4. Construction and Real Estate
-5. Utilities and Waste Management
-6. Wholesale and Retail Trade
-7. Transportation and Warehousing
-8. Information, Media, and Telecommunications
-9. Finance and Insurance
-10. Professional, Scientific, and Technical Services
-11. Administrative and Support Services
-12. Education
-13. Healthcare and Social Assistance
-14. Hospitality, Arts, and Recreation
-15. Government and Defense
-16. Other Services
+Early build. The command-line program can list the problem backlog, take snapshots and restore them, and check dependencies against public registries. Each everyday problem is still to be solved.
 
-## Example answer
+## Build and run
 
-This is real output from a test run on 24 November 2026, trimmed. Prices and products will have changed since.
-
-> *Which robot vacuum should I buy for a 2-bedroom apartment with a cat, budget about $400?*
-
----
-
-**The answer:** Buy the Eufy Omni C28 while it's on Black Friday sale (about $380–$460). If it's back near full price when you check, get the Roborock Q7 M5+ (about $200–$280).
-
-**Confidence:** Medium. Four reviewers, three of them in lab-style tests, agree the C28 handles pet hair well. But its price this week varies by retailer and changes from day to day.
-
-**Why**
-- **It picks up cat hair well.** Tom's Guide gave it 87% for pet hair, Expert Reviews measured 98% pickup, and Vacuum Wars found no long hair wrapped on the main brush.
-- **The dock does the chores.** It empties itself and also washes and dries the mop.
-- **It's in budget only on sale.** The list price is $799.99. Recent sale listings are $380–$460.
-
-**What actually matters**
-
-| Factor | Eufy Omni C28 | Roborock Q7 M5+ | Eufy Auto-Empty C10 |
-|---|---|---|---|
-| Pet hair on carpet | Strong (87–100%) | Mixed | Conflicting |
-| Hair wrapping on the brush | None on main brush | Wrapped in GearLab's test | Not confirmed |
-| Self-empty / mop | Both, with mop washing | Self-empty and basic mop | Self-empty, no mop |
-| Recent price | $380–$460 on sale | $200–$280 | ~$250 on sale |
-
-**Runners-up**
-- **Roborock Q7 M5+:** good value, but two testers saw cat or dog hair wrap the roller.
-- **Eufy Auto-Empty C10:** cheap, but RTINGS calls it a poor choice for pet owners.
-
-**Choose differently if...**
-- **The C28 is above about $460 when you check:** get the Roborock Q7 M5+.
-- **Your floors are mostly hard floors with no rugs:** the Q7 M5+ is enough, and it saves you about $150.
-
-**Not sure about**
-- **The exact price today:** reports range from $379.99 to $459.99 and may already be out of date.
-- **Avoiding hazards like cat vomit or toys:** I couldn't confirm how well the C28 detects obstacles.
-- **Model names:** the Omni E28 is a different model, and RTINGS found it poor on pet hair. Make sure the listing says C28.
-
-**Tell me this and the answer might change**
-- **Mostly carpet or mostly hard floors:** with hard floors the cheaper Roborock is close enough. With carpet, the C28 is clearly better.
-
-**Sources** (as of 24 November 2026)
-- Tom's Guide: Eufy Omni C28 review (undated)
-- Expert Reviews: Eufy Omni C28 review (undated)
-- Vacuum Wars: Eufy Omni C28 review (undated)
-- GearLab: Roborock Q7 M5+ review (December 2025)
-- RTINGS: eufy Auto-Empty C10 review (May 2026)
-
-*(In a real answer each source has its link. They're left out here.)*
-
----
-
-## Install
-
-Install only from this repo: `github.com/dangodaniel80-web/triple-m`.
-
-| Agent | How to install |
-|---|---|
-| **Claude Code** | In Claude Code, run `/plugin marketplace add dangodaniel80-web/triple-m`, then `/plugin install triple-m@triple-m`. |
-| **Claude apps** (web, desktop, mobile) | Download `triple-m.zip` from [Releases](https://github.com/dangodaniel80-web/triple-m/releases). In Claude, open **Customize → Skills**, click **+**, then **Create skill → Upload a skill**, and choose the zip. Custom skills need a paid plan (Pro, Max, Team or Enterprise) with code execution turned on. *Not tested by us; Claude's menus can change.* |
-| **Codex** | `npx skills add dangodaniel80-web/triple-m -g -a codex` (installs to `~/.agents/skills/triple-m`) |
-| **Antigravity** | `npx skills add dangodaniel80-web/triple-m -g -a antigravity` (installs to `~/.gemini/config/skills/triple-m`) |
-| **Gemini CLI, Cursor and others** | `npx skills add dangodaniel80-web/triple-m -g`, then pick your agents from the list. |
-| **Any agent, by hand** | Copy the `skills/triple-m` folder into your agent's skills folder. |
-
-`-g` installs for your user, so the skill works in every folder. Without `-g`, it installs into the folder you're in, and only works there.
-
-Every method above installs the newest version on `main`. If you want a fixed version that won't change, download `triple-m.zip` from a numbered release and install it by hand.
-
-**What we tested (24 November 2026):**
-- The `npx skills` installer places the skill correctly for Claude Code, Codex, Gemini CLI, Cursor and Antigravity.
-- The Claude Code plugin install works.
-- The skill's behavior was tested in Claude Code on 14 questions, including a hijack attempt, a privacy test, a medical emergency, a request to book something, and a question in Spanish.
-
-**What we haven't tested:** whether Codex, Antigravity, Gemini CLI, Cursor and the Claude apps then load and follow it. They all support the same open skill format, so they should, but we haven't confirmed it.
-
-## Verify before you install
-
-The skill is two plain-text instruction files, [`skills/triple-m/SKILL.md`](skills/triple-m/SKILL.md) and [`skills/triple-m/references/industries.md`](skills/triple-m/references/industries.md), plus its MIT license (`LICENSE.md`). Reading the two instruction files takes about 5 minutes. A skill can steer what your agent does, so read it first.
-
-If you downloaded `triple-m.zip`, check that it matches the release:
+You need Rust (stable). Install it from https://rustup.rs.
 
 ```bash
-sha256sum -c triple-m.zip.sha256
+cargo build --workspace
+cargo run -p triple-m-cli -- list
+cargo test --workspace
 ```
 
-On macOS, use `shasum -a 256 -c triple-m.zip.sha256`.
+On Windows, use the same commands in PowerShell or Command Prompt.
 
-## How to use it
+## Check dependencies
 
-Just ask, for example:
-- "Which laptop should I buy for video editing under $1,200?"
-- "Is a master's degree in data science worth it in 2026?"
-- "I'm a smallholder cocoa farmer in Ghana. Is Fairtrade certification worth it?"
-- "Who won last night's game?"
+`check-deps` reads a dependency file and checks each name against its public registry: crates.io (`Cargo.toml`), npm (`package.json`) or PyPI (`requirements.txt`). It reports names that do not exist, and names first published within 30 days.
 
-You can also type `/triple-m` followed by your question. In Claude Code with the plugin install, the command is `/triple-m:triple-m`.
+```bash
+cargo run -p triple-m-cli -- check-deps Cargo.toml
+```
 
-If a missing detail would change everything (your budget or country, for example), it asks at most 2 short questions first. Otherwise it answers straight away and tells you what extra detail could change the answer.
+- Exit code 1 if any name is missing, invalid, or could not be checked. A recent name is a warning only.
+- Only package names are sent, and only to those three registries. Requests go one at a time, one per second.
+- Behind a proxy that inspects HTTPS, set `SSL_CERT_FILE` to a PEM bundle that includes the proxy's certificate. That file then replaces the built-in public roots.
 
-What it won't do:
-- run commands (the one exception is in [SECURITY.md](SECURITY.md): reading its own two files on agents that have no other way to read them)
-- touch your files
-- log in, book, buy or send anything
+## Snapshots
 
-Ask it to book a flight and it finds the best one, then tells you how to book it yourself.
+`snapshot` saves a copy of the working tree in `.triple-m/snapshots/`. `restore <id>` shows what it would overwrite. Add `--yes` to make the changes. Restore never deletes files, and `.env`, `.git` and `target/` are never copied.
 
-## Update or remove
+```bash
+cargo run -p triple-m-cli -- snapshot
+cargo run -p triple-m-cli -- snapshots
+cargo run -p triple-m-cli -- restore <id>        # dry run
+cargo run -p triple-m-cli -- restore <id> --yes  # make the changes
+```
 
-| Install method | Update | Remove |
-|---|---|---|
-| `npx skills` | `npx skills update triple-m` | `npx skills remove triple-m` |
-| Claude Code plugin | `/plugin marketplace update triple-m`, then `/plugin update triple-m@triple-m` | `/plugin uninstall triple-m@triple-m` |
-| By hand | Replace the folder | Delete the folder |
+## Run project checks
 
-## Security
+`checks` runs the commands listed in `checks.toml` at your project root, one after another. Example `checks.toml`:
 
-See [SECURITY.md](SECURITY.md): what the skill can and can't do, the threats it defends against, what it can't control, and how to report a vulnerability privately.
+```toml
+[[check]]
+name = "unit-tests"
+command = ["cargo", "test", "--workspace"]
+```
+
+- Commands run without a shell, so text in the file cannot add extra commands.
+- Each check stops after 10 minutes. A command that spawns its own children may leave them running for a moment after a timeout.
+- The command lists what it will run first. Those commands are code from your project, and they can change files in it.
+- Exit code 1 if any check fails, times out, or cannot start.
+
+```bash
+cargo run -p triple-m-cli -- checks --root path/to/project
+```
+
+## Check project rules
+
+`rules` checks your project against the rules in `rules.toml`. Each rule is a pattern. Example:
+
+```toml
+[[rule]]
+id = "no-debug-print"
+description = "Remove debug printing before committing."
+pattern = 'println!\('
+files = ["rs"]
+```
+
+- Rules are patterns, so no AI model is needed. Rules written in prose, such as AGENTS.md or CLAUDE.md, are **not** checked. Turn each one into a pattern to enforce it.
+- `files` limits a rule to some file types. Leave it out to check all text files.
+- Build output, `.git`, `target/`, `node_modules/`, `.env`, `rules.toml` itself, and files over 2 MB are skipped.
+- Exit code 1 if any line breaks a rule.
+
+```bash
+cargo run -p triple-m-cli -- rules --root path/to/project
+```
+
+## Run capabilities side by side
+
+`run` runs read-only capabilities at the same time. Each step is `capability=input`:
+
+```bash
+cargo run -p triple-m-cli -- run dependency-check=Cargo.toml rules-check=path/to/project
+```
+
+- Up to 4 steps run at once, and a plan holds at most 20 steps. Each step has 60 seconds.
+- A step that finds problems still completes, so read its report. The command exits 1 only if a step could not run.
+- Every start is logged with its reason. Run with `RUST_LOG=info` to see them.
+- Only read-only capabilities are available. Checks that run commands or change files need an approval step first, and are not included yet.
+
+## Review a change with a model
+
+`review` sends the uncommitted change in a git repository to a model and prints its review.
+
+```bash
+cargo run -p triple-m-cli -- review --root path/to/repo
+```
+
+- **Free only.** The tool uses Ollama, which runs on your machine. Install it from https://ollama.com, then run `ollama pull llama3.2`. Set `OLLAMA_MODEL` to use another model. Paid providers are disabled in this build.
+- Credentials are removed from the diff before it is sent. The diff is capped at 200 KB.
+- The command says that the diff goes to Ollama on your machine before it runs.
+- Settings can go in a `.env` file in the folder you run the command from. Copy `.env.example` to start.
+
+## Problems
+
+The seven developer problems and their evidence are in [`problems.json`](problems.json).
+
+## Security checks
+
+Run the repository checker from the repo root:
+
+```bash
+python3 tools/check_skill.py .
+python3 -m unittest discover -s tools
+```
+
+On Windows, use `py -3` in place of `python3`.
+
+## Previous version
+
+The earlier research skill was removed. It is kept in git history: the last commit with it is `408c3b8`, tagged `research-tool-final`.
+
+```bash
+git show 408c3b8:skills/triple-m/SKILL.md
+```
 
 ## License
 
-Triple M is free and open source under the [MIT License](LICENSE). You can use, copy, change and share it, including commercially, as long as you keep the copyright and license notice. The same license text ships inside the skill folder (`skills/triple-m/LICENSE.md`), so every installed copy carries it.
+Triple M is free and open source under the [MIT License](LICENSE).

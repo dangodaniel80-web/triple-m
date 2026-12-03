@@ -3,7 +3,7 @@
   "name": "triple-m",
   "displayName": "Triple M",
   "version": "1.0.0",
-  "description": "Triple M: research any question and get one clear, sourced recommendation, with what's uncertain said out loud.",
+  "description": "Triple M: an AI agent that finds everyday problems people have with AI and solves them. Being rebuilt; not usable yet.",
   "author": {
     "name": "dangodaniel80-web",
     "url": "https://github.com/dangodaniel80-web"
@@ -12,10 +12,8 @@
   "repository": "https://github.com/dangodaniel80-web/triple-m",
   "license": "MIT",
   "keywords": [
-    "decision",
-    "research",
-    "recommendation",
-    "comparison",
-    "fact-check"
+    "ai",
+    "agent",
+    "automation"
   ]
 }

@@ -1,0 +1,124 @@
+{
+  "schema_version": 1,
+  "problems": [
+    {
+      "id": "hallucinated-packages",
+      "rank": 6,
+      "title": "AI suggests package names that do not exist",
+      "scope": "mvp",
+      "status": "planned",
+      "summary": "AI coding tools sometimes suggest package names that are not real. Attackers can register those names later, so installing them can run malicious code.",
+      "evidence": [
+        {"claim": "A research study cited by TechRepublic found 19.7% of generated packages were hallucinated across 2.23 million outputs. Open-source models: 21.7%. Commercial models: 5.2%. Secondary summary; original paper not checked.", "url": "https://www.techrepublic.com/article/news-slopsquatting-vide-coding-ai-cybersecurity-risk/"},
+        {"claim": "TechTarget explains slopsquatting, the attack that registers hallucinated names.", "url": "https://www.techtarget.com/news/Slopsquatting-explained-When-AI-code-turns-malicious"}
+      ],
+      "existing_solutions": [
+        {"name": "Lockfiles, software composition analysis (SCA) and SBOM tools", "url": null}
+      ],
+      "agent_action": "Check each new dependency against the public registry before installation, and flag names that do not exist or were published very recently.",
+      "difficulty": "easy to medium"
+    },
+    {
+      "id": "destructive-agent-changes",
+      "rank": 5,
+      "title": "Agents make destructive changes with no easy undo",
+      "scope": "mvp",
+      "status": "planned",
+      "summary": "An agent run can delete or overwrite many files, and the user may have no quick way back.",
+      "evidence": [
+        {"claim": "Reported incident: a Claude Code run reportedly deleted about 48,000 files. Secondhand report; details disputed.", "url": "https://www.techradar.com/uk/ai-platforms-assistants/do-not-let-programs-run-commands-on-your-machine-claude-code-allegedly-deleted-48-000-files-in-103-seconds-and-its-a-terrifying-warning-about-ai-agents"}
+      ],
+      "existing_solutions": [
+        {"name": "Permission modes in agent tools", "url": null},
+        {"name": "Sandboxes such as Vercel Sandbox", "url": "https://vercel.com"},
+        {"name": "Git", "url": null}
+      ],
+      "agent_action": "Take a snapshot of the working tree before each agent run, and restore it with one command after confirmation.",
+      "difficulty": "medium"
+    },
+    {
+      "id": "forgotten-project-rules",
+      "rank": 7,
+      "title": "Agents forget project rules in long sessions",
+      "scope": "mvp",
+      "status": "planned",
+      "summary": "Rules written in AGENTS.md, CLAUDE.md or editor rule files are loaded at the start, then lost as the context window fills. Nothing checks the changes against them.",
+      "evidence": [
+        {"claim": "Developers describe context rot, where coding agents forget earlier instructions. Anecdotal.", "url": "https://www.indiehackers.com/post/3bf7dadc5a"},
+        {"claim": "Developer write-up on coding agents forgetting context. Anecdotal.", "url": "https://dev.to/rawveg/when-coding-agents-forget-44g0"}
+      ],
+      "existing_solutions": [
+        {"name": "AGENTS.md, read by about 20 coding tools according to one write-up", "url": "https://addyosmani.com/agents/15-agents-md/"},
+        {"name": "CLAUDE.md and Cursor rules", "url": null}
+      ],
+      "agent_action": "Check each change against the project rules, not only load the rules into the prompt, and report every rule the change breaks.",
+      "difficulty": "medium"
+    },
+    {
+      "id": "unreliable-self-review",
+      "rank": 3,
+      "title": "AI reviews its own code with no shared standards",
+      "scope": "stretch",
+      "status": "planned",
+      "summary": "Many teams let the coding agent review its own output, and few apply clear review standards.",
+      "evidence": [
+        {"claim": "LeadDev report (377 respondents, sponsored by CodeRabbit): 47% of organizations rely on the coding agent to review its own work, and 14% apply clear, consistent review standards.", "url": "https://leaddev.com/?p=37832"}
+      ],
+      "existing_solutions": [
+        {"name": "Separate AI review tools (see the review problem)", "url": null}
+      ],
+      "agent_action": "Run a second review that does not depend on the agent that wrote the code, and check it against written rules.",
+      "difficulty": "medium"
+    },
+    {
+      "id": "understanding-ai-code",
+      "rank": 2,
+      "title": "Teams approve AI code they do not fully understand",
+      "scope": "stretch",
+      "status": "planned",
+      "summary": "Engineers approve AI-written code without understanding all of it.",
+      "evidence": [
+        {"claim": "CodeRabbit survey, reported by SD Times: about seven in ten engineers do not fully understand the AI-generated code they approve.", "url": "https://sdtimes.com/coderabbit-survey-finds-most-engineers-dont-fully-understand-the-ai-generated-code-they-approve/"}
+      ],
+      "existing_solutions": [
+        {"name": "Code explanation features in IDEs (not searched in depth)", "url": null}
+      ],
+      "agent_action": "Produce a short summary of each change, with the parts a reviewer should check first.",
+      "difficulty": "medium"
+    },
+    {
+      "id": "review-ai-code",
+      "rank": 1,
+      "title": "Reviewing AI-written code takes longer than writing it",
+      "scope": "committed",
+      "status": "planned",
+      "summary": "Review capacity is now the main bottleneck. Many developers spend more time reviewing AI code than they save.",
+      "evidence": [
+        {"claim": "LeadDev report (377 respondents, sponsored by CodeRabbit): 45% named code review capacity as the biggest bottleneck. 82% manually review most or all AI-generated code before merging.", "url": "https://leaddev.com/?p=37832"},
+        {"claim": "ITPro article on a BairesDev Q3 2026 barometer. Its headline gives 81% of developers spending more time reviewing code. An earlier summary gave 67%. Neither figure is verified: the page could not be fetched from this session.", "url": "https://www.itpro.com/software/development/ai-might-help-speed-up-software-development-but-81-percent-of-devs-now-spend-more-time-reviewing-code-and-its-creating-an-invisible-work-trend-thats-pushing-teams-to-the-limit"}
+      ],
+      "existing_solutions": [
+        {"name": "CodeRabbit and other AI review tools", "url": "https://sdtimes.com/coderabbit-survey-finds-ai-is-producing-code-faster-than-humans-can-validate-it/"},
+        {"name": "Linters and test suites", "url": null}
+      ],
+      "agent_action": "Review each change against the project's own rules and tests, and report what it cannot verify.",
+      "difficulty": "medium; a crowded market"
+    },
+    {
+      "id": "almost-right-code",
+      "rank": 4,
+      "title": "AI code is almost right and hides subtle bugs",
+      "scope": "committed",
+      "status": "planned",
+      "summary": "Developers trust AI output only under conditions, and subtle bugs slip past review.",
+      "evidence": [
+        {"claim": "Stack Overflow 2026 developer survey: trust in AI is conditional. About 6.6% would trust AI with important decisions.", "url": "https://stackoverflow.co/company/press/archive/stack-overflow-annual-developer-survey-ai-trust-conditional/"}
+      ],
+      "existing_solutions": [
+        {"name": "Tests, linters and static analysis (mature)", "url": null}
+      ],
+      "agent_action": "Run the tests before and after each change, and flag regressions.",
+      "difficulty": "easy to medium; tools already exist"
+    }
+  ]
+}
