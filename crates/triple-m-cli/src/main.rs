@@ -36,6 +36,15 @@ struct Cli {
 
 #[derive(Debug, Subcommand)]
 enum Command {
+    /// Run as an MCP server on standard input and output, so Claude Code and other AI tools can
+    /// use triple-m's checks and reviews. The tools cannot edit or delete project files or run
+    /// project commands. Do not type into it: it is started by the tool that uses it.
+    Mcp {
+        /// The one project folder the tools work on.
+        #[arg(long, default_value = ".")]
+        root: PathBuf,
+    },
+
     /// Open the interactive screen: type a goal and watch the autonomous agent work on it.
     /// This is also what runs when you type `triple-m` with no command.
     Chat {
@@ -167,6 +176,7 @@ fn main() -> Result<()> {
     });
     match command {
         Command::Chat { root } => chat::run(root),
+        Command::Mcp { root } => run_mcp(root),
         Command::List => list(),
         Command::Snapshot { root } => take_snapshot(&root),
         Command::Snapshots { root } => show_snapshots(&root),
@@ -490,6 +500,34 @@ fn run_review(root: &Path) -> Result<()> {
         root,
         "review command",
     )
+}
+
+/// Serves MCP on standard input and output until the caller closes the input. Only protocol
+/// messages go to standard output; everything else goes to standard error.
+fn run_mcp(root: PathBuf) -> Result<()> {
+    use std::io::{BufRead, Write};
+    if !root.is_dir() {
+        bail!("the folder {} does not exist.", root.display());
+    }
+    let root = root.canonicalize()?;
+    let server = triple_m_core::mcp::Server::new(
+        root.clone(),
+        Box::new(|| client_from_settings(|key| std::env::var(key).ok())),
+    );
+    eprintln!("triple-m MCP server ready for {}", root.display());
+    let stdin = std::io::stdin();
+    let mut stdout = std::io::stdout();
+    for line in stdin.lock().lines() {
+        let line = line?;
+        if line.trim().is_empty() {
+            continue;
+        }
+        if let Some(reply) = server.handle_line(&line) {
+            writeln!(stdout, "{reply}")?;
+            stdout.flush()?;
+        }
+    }
+    Ok(())
 }
 
 /// Reads one line from the keyboard, or None when there is no keyboard input to read.
