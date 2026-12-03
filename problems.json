@@ -75,7 +75,7 @@
       "rank": 2,
       "title": "Teams approve AI code they do not fully understand",
       "scope": "stretch",
-      "status": "planned",
+      "status": "built",
       "summary": "Engineers approve AI-written code without understanding all of it.",
       "evidence": [
         {"claim": "CodeRabbit survey, reported by SD Times: about seven in ten engineers do not fully understand the AI-generated code they approve.", "url": "https://sdtimes.com/coderabbit-survey-finds-most-engineers-dont-fully-understand-the-ai-generated-code-they-approve/"}

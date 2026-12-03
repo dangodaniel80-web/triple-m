@@ -4,7 +4,7 @@ Triple M (`triple-m`) is an AI agent that finds the everyday problems developers
 
 ## Status
 
-Early build. The command-line program can list the problem backlog, take snapshots and restore them, check dependencies against public registries, run project checks, check pattern rules, review a change with a model, and check a change against written rules. One problem is still to be solved: explaining a change to a reviewer. See `problems.json` for each problem's status.
+Early build. The command-line program can list the problem backlog, take snapshots and restore them, check dependencies against public registries, run project checks, check pattern rules, review a change with a model, and check a change against written rules. It can also explain a change to a reviewer. All seven problems in `problems.json` now have a capability.
 
 ## Build and run
 
@@ -123,6 +123,21 @@ cargo run -p triple-m-cli -- rules-review --root path/to/repo
 - Credentials are removed from the rules and the diff before sending. The rules and the diff together stay within the provider's size cap.
 - Each finding names the rule and quotes the offending line. The model's line numbers are often off by one or two, so trust the quoted line. A model can also be wrong, so read each finding before acting on it.
 - It is a separate review from the agent that wrote the code, using the same provider settings as `review`.
+
+## Explain a change
+
+`explain` writes a short summary of the uncommitted change for a reviewer, and lists what to check first.
+
+```bash
+cargo run -p triple-m-cli -- explain --root path/to/repo
+```
+
+- The list of files, with added and removed line counts, is counted by triple-m itself, not by the model.
+- A model writes the rest: what the change does, up to five things to check first (each quotes the exact line), and what it could not judge. Line numbers it gives can be off by one or two, so trust the quoted line.
+- Whole files are sent in order up to the provider's size limit (12 KB for Groq, 200 KB for Ollama). The report says, for each file, whether the model saw all of it, part of it, or none of it.
+- Credentials are removed before sending.
+- New files that are not yet added to git (`git add`) are not part of the change. They are listed by name, and their contents are never read.
+- With no change, nothing is sent.
 
 ## Problems
 
