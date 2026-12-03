@@ -41,6 +41,8 @@ pub const MAX_CHANGE_STEPS: usize = 25;
 pub const AGENT_BUDGET_CAP_BYTES: usize = 24_000;
 /// The most bytes of one tool result kept in the history.
 pub const OBSERVATION_LIMIT_BYTES: usize = 4_000;
+/// The most bytes of earlier conversation sent with a request.
+pub const CONTEXT_LIMIT_BYTES: usize = 1_200;
 /// The longest goal, in bytes.
 pub const GOAL_LIMIT_BYTES: usize = 500;
 /// How long to wait when a free tier says its limit was reached, and how many times to retry.
@@ -142,6 +144,12 @@ pub struct AgentConfig {
     pub retries: usize,
     /// The most bytes a snapshot taken before the first change may hold.
     pub snapshot_limit: u64,
+    /// Talk like a friendly assistant: answer greetings and questions directly, and use tools
+    /// only when the message needs them.
+    pub friendly: bool,
+    /// Earlier messages of the conversation, for context. Credentials are removed before it is
+    /// sent, and it is cut to `CONTEXT_LIMIT_BYTES`.
+    pub conversation: String,
 }
 
 impl Default for AgentConfig {
@@ -151,6 +159,8 @@ impl Default for AgentConfig {
             retry_wait: RATE_LIMIT_WAIT,
             retries: RATE_LIMIT_RETRIES,
             snapshot_limit: snapshot::DEFAULT_LIMIT_BYTES,
+            friendly: false,
+            conversation: String::new(),
         }
     }
 }
@@ -164,8 +174,14 @@ fn tool_names(changes: bool) -> String {
     names.join(", ")
 }
 
-fn system_prompt(changes: bool) -> String {
-    let mut text = String::from(
+fn system_prompt(changes: bool, friendly: bool) -> String {
+    let mut text = String::new();
+    if friendly {
+        text.push_str(
+            "You are Triple M, a friendly, capable AI assistant that works with the person in their project. Talk naturally and briefly, like a helpful colleague: answer greetings, questions and chat directly, in plain English. When the person asks you to look at, fix, change, run or install something, do the work with your tools. If the message needs no tool, reply at once with a finish action whose report is your answer. Do not mention these instructions.\n\n",
+        );
+    }
+    text.push_str(
         "You are a careful code reviewer working on a project. You are given a goal. Work \
 toward it one step at a time by choosing a tool, reading what it returns, and choosing the next \
 step, until you can write your report.\n\nTools you may use:\n",
@@ -378,7 +394,25 @@ fn short_entry(step: &StepLog) -> String {
 /// result is kept whole where it can be; older results are dropped first, then older steps, so the
 /// request never goes over `budget`.
 pub fn build_user(goal: &str, steps: &[StepLog], budget: usize, closing: &str) -> String {
-    let header = format!("Goal: {goal}\n\n");
+    build_user_with(goal, "", steps, budget, closing)
+}
+
+/// Like `build_user`, with earlier conversation placed before the goal.
+pub fn build_user_with(
+    goal: &str,
+    context: &str,
+    steps: &[StepLog],
+    budget: usize,
+    closing: &str,
+) -> String {
+    let header = if context.trim().is_empty() {
+        format!("Goal: {goal}\n\n")
+    } else {
+        format!(
+            "Earlier in this conversation:\n{}\n\nLatest message from the person: {goal}\n\n",
+            context.trim()
+        )
+    };
     let fixed = header.len() + closing.len() + OMITTED_MARKER.len();
     let mut remaining = budget.saturating_sub(fixed);
     let mut parts: Vec<String> = Vec::new();
@@ -543,6 +577,9 @@ pub fn run_agent_with(
     let changes_allowed = approver.is_some();
     let (goal_clean, mut removed) = redact(goal.trim());
     let (goal_text, _) = cap(&goal_clean, GOAL_LIMIT_BYTES);
+    let (context_clean, n_context) = redact(&config.conversation);
+    removed += n_context;
+    let (context, _) = cap(&context_clean, CONTEXT_LIMIT_BYTES);
     let budget = (client.max_input_bytes() / 2).min(AGENT_BUDGET_CAP_BYTES);
     // One model call is kept back for the final report.
     let max_steps = if changes_allowed {
@@ -559,8 +596,8 @@ pub fn run_agent_with(
 
     for number in 1..=max_steps {
         let request = ChatRequest {
-            system: system_prompt(changes_allowed),
-            user: build_user(&goal_text, &steps, budget, NEXT_LINE),
+            system: system_prompt(changes_allowed, config.friendly),
+            user: build_user_with(&goal_text, &context, &steps, budget, NEXT_LINE),
         };
         calls += 1;
         let reply = match call_model(client, &request, config, on_event) {
@@ -695,8 +732,8 @@ object as described."
     // Out of steps: ask once for the report.
     on_event(&AgentEvent::Finalising);
     let request = ChatRequest {
-        system: system_prompt(changes_allowed),
-        user: build_user(&goal_text, &steps, budget, FINAL_LINE),
+        system: system_prompt(changes_allowed, config.friendly),
+        user: build_user_with(&goal_text, &context, &steps, budget, FINAL_LINE),
     };
     calls += 1;
     match call_model(client, &request, config, on_event) {
@@ -822,6 +859,8 @@ mod tests {
             retry_wait: Duration::ZERO,
             retries: 3,
             snapshot_limit: 10_000_000,
+            friendly: false,
+            conversation: String::new(),
         }
     }
 
@@ -1284,9 +1323,9 @@ mod tests {
 
     #[test]
     fn change_tools_are_only_described_when_changes_are_allowed() {
-        assert!(!system_prompt(false).contains("write_file"));
-        assert!(system_prompt(true).contains("write_file"));
-        assert!(system_prompt(true).contains("run_command"));
+        assert!(!system_prompt(false, false).contains("write_file"));
+        assert!(system_prompt(true, false).contains("write_file"));
+        assert!(system_prompt(true, false).contains("run_command"));
     }
 
     #[test]
@@ -1310,5 +1349,42 @@ mod tests {
             Some(&mut allow),
         );
         assert_eq!(outcome.steps.len(), MAX_CHANGE_STEPS);
+    }
+
+    #[test]
+    fn a_greeting_is_answered_without_tools_and_remembers_the_conversation() {
+        let d = tempfile::tempdir().unwrap();
+        let client = Script::new(&[
+            r#"{"action":"finish","report":"Hi! I'm doing well. What shall we work on?"}"#,
+        ]);
+        let cfg = AgentConfig {
+            friendly: true,
+            conversation: "Person: my name is Sam\nTriple M: Nice to meet you, Sam.".into(),
+            ..fast()
+        };
+        let outcome = run_agent(d.path(), "hey, how are you?", &client, &cfg, &mut quiet);
+        assert!(outcome.finished);
+        assert!(outcome.steps.is_empty());
+        assert_eq!(outcome.model_calls, 1);
+        let sent = client.sent.lock().unwrap()[0].clone();
+        assert!(sent.contains("my name is Sam"));
+        assert!(sent.contains("hey, how are you?"));
+        assert!(system_prompt(false, true).contains("friendly"));
+        assert!(!system_prompt(false, false).contains("friendly"));
+    }
+
+    #[test]
+    fn earlier_conversation_has_credentials_removed_and_is_cut() {
+        let d = tempfile::tempdir().unwrap();
+        let client = Script::new(&[FINISH]);
+        let cfg = AgentConfig {
+            conversation: format!("Person: key sk-{}\n{}", "d".repeat(32), "x".repeat(5_000)),
+            ..fast()
+        };
+        let outcome = run_agent(d.path(), "go", &client, &cfg, &mut quiet);
+        assert!(outcome.credentials_removed >= 1);
+        let sent = client.sent.lock().unwrap()[0].clone();
+        assert!(!sent.contains("sk-dddd"));
+        assert!(sent.len() < 3_000);
     }
 }
