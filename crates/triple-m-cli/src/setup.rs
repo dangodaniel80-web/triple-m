@@ -166,25 +166,37 @@ pub fn run_doctor() -> Result<()> {
         ),
         None => println!("[info] no user folder found for saved settings"),
     }
-    match std::env::var("GROQ_API_KEY")
-        .ok()
-        .filter(|k| !k.trim().is_empty())
-    {
-        None => {
-            problems += 1;
-            println!("[FAIL] no Groq key found. Run: triple-m setup");
-        }
-        Some(key) => match triple_m_core::model::check_groq_key(key.trim()) {
-            Ok(()) => println!("[ok]   Groq key accepted"),
-            Err(e) => {
-                problems += 1;
-                println!("[FAIL] {e}");
+    let get = |k: &str| std::env::var(k).ok().filter(|v| !v.trim().is_empty());
+    let provider = get("TRIPLE_M_PROVIDER")
+        .unwrap_or_else(|| "auto".to_string())
+        .trim()
+        .to_ascii_lowercase();
+    // The Groq key is only tested when Groq is in use.
+    if provider != "gemini" {
+        if let Some(key) = get("GROQ_API_KEY") {
+            match triple_m_core::model::check_groq_key(key.trim()) {
+                Ok(()) => println!("[ok]   Groq key accepted"),
+                Err(e) => {
+                    problems += 1;
+                    println!("[FAIL] {e}");
+                }
             }
-        },
+        }
     }
     match triple_m_core::model::client_from_settings(|k| std::env::var(k).ok()) {
-        Ok(c) => println!("[ok]   model: {} ({})", c.provider(), c.model_name()),
-        Err(e) => println!("[info] model not ready: {e}"),
+        Ok(c) => {
+            println!("[ok]   model: {} ({})", c.provider(), c.model_name());
+            if c.provider() == "gemini" {
+                println!("[info] the Gemini key is not tested here; send a message to try it");
+            }
+        }
+        Err(e) => {
+            problems += 1;
+            println!("[FAIL] model not ready: {e}");
+            println!(
+                "       Fix it with `triple-m setup` (Groq) or the Gemini settings in the README."
+            );
+        }
     }
     println!();
     println!("Tools your own projects may need (triple-m itself needs none of them):");
