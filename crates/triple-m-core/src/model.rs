@@ -283,8 +283,15 @@ impl AnthropicClient {
 /// The HTTP agent for model calls. Uses the same TLS roots as the dependency check, so a
 /// TLS-inspecting proxy works when `SSL_CERT_FILE` is set.
 fn agent(_url: &str) -> Result<ureq::Agent, CoreError> {
+    agent_with_limit(std::time::Duration::from_secs(150))
+}
+
+fn agent_with_limit(limit: std::time::Duration) -> Result<ureq::Agent, CoreError> {
     let builder = ureq::Agent::config_builder()
         .http_status_as_error(false)
+        // Without limits a stalled service would leave the screen silent forever.
+        .timeout_connect(Some(std::time::Duration::from_secs(20)))
+        .timeout_global(Some(limit))
         .tls_config(crate::deps::tls_from_env()?);
     Ok(ureq::Agent::new_with_config(builder.build()))
 }
@@ -896,6 +903,16 @@ mod tests {
         .unwrap();
         assert_eq!(c.provider(), "gemini");
         assert_eq!(c.model_name(), "some-model");
+=======
+    fn a_service_that_never_answers_ends_in_an_error_not_a_hang() {
+        let listener = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+        let url = format!("http://{}/", listener.local_addr().unwrap());
+        let client = agent_with_limit(std::time::Duration::from_millis(700)).unwrap();
+        let started = std::time::Instant::now();
+        let result = client.get(&url).call();
+        assert!(result.is_err());
+        assert!(started.elapsed() < std::time::Duration::from_secs(10));
+        drop(listener);
     }
 
     const MINUTE: &str = "Groq's free tier limit was reached. (HTTP 429)";

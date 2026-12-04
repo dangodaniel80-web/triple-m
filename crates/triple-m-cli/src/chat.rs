@@ -370,6 +370,9 @@ fn show_event(event: &AgentEvent) {
                 id.clone().bold()
             );
         }
+        AgentEvent::Thinking { .. } => {
+            println!("  {}", "◌ thinking...".dark_grey());
+        }
         AgentEvent::Finalising => {
             println!(
                 "  {}",

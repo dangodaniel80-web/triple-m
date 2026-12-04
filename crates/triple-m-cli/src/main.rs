@@ -676,6 +676,9 @@ fn run_agent_command(
             AgentEvent::Finalising => {
                 println!("Out of steps. Asking for the final report.");
             }
+            AgentEvent::Thinking { number } => {
+                println!("  step {number}: waiting for the model...");
+            }
         }
         let _ = std::io::Write::flush(&mut std::io::stdout());
     };
