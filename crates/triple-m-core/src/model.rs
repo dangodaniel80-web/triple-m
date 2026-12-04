@@ -226,6 +226,32 @@ impl ModelClient for GeminiClient {
 }
 
 /// A plain sentence for a failed Gemini request, with the HTTP status and a short excerpt.
+/// True for the message a provider error gets when a free tier's limit was reached.
+pub fn is_rate_limit(message: &str) -> bool {
+    message.contains("limit was reached")
+}
+
+/// True when that limit is a daily one, which will not clear in a minute. The tag is added by the
+/// error builders from the whole reply, before it is shortened.
+pub fn is_daily_limit(message: &str) -> bool {
+    message.contains(DAILY_TAG)
+}
+
+const DAILY_TAG: &str = "(daily limit)";
+
+/// The tag for a 429 whose reply says the limit is per day.
+fn daily_tag(body: &str) -> &'static str {
+    let lower = body.to_ascii_lowercase();
+    if ["per day", "(tpd)", "(rpd)", "daily"]
+        .iter()
+        .any(|w| lower.contains(w))
+    {
+        " (daily limit)"
+    } else {
+        ""
+    }
+}
+
 pub fn gemini_error_message(status: u16, body: &str) -> String {
     let lead = match status {
         400 => "Gemini did not accept the request. Check GEMINI_MODEL: it must be a model name from Google AI Studio.",
@@ -234,7 +260,8 @@ pub fn gemini_error_message(status: u16, body: &str) -> String {
         429 => "Gemini's free tier limit was reached. Wait a minute and try again.",
         _ => "Gemini could not answer.",
     };
-    format!("{lead} (HTTP {status}: {})", short(body).trim())
+    let tag = if status == 429 { daily_tag(body) } else { "" };
+    format!("{lead}{tag} (HTTP {status}: {})", short(body).trim())
 }
 
 /// Anthropic's Messages API. The key is sent only in the `x-api-key` header.
@@ -337,7 +364,8 @@ pub fn groq_error_message(status: u16, body: &str) -> String {
         429 => "Groq's free tier limit was reached. Wait a minute and try again, or review a smaller change.",
         _ => "Groq could not answer.",
     };
-    format!("{what} (HTTP {status}: {})", short(body))
+    let tag = if status == 429 { daily_tag(body) } else { "" };
+    format!("{what}{tag} (HTTP {status}: {})", short(body))
 }
 
 /// The first 300 characters of a provider's reply, with credentials removed, for error messages.
@@ -391,10 +419,41 @@ impl FallbackClient {
         &self,
         run: impl Fn(&dyn ModelClient) -> Result<String, CoreError>,
     ) -> Result<String, CoreError> {
+        use std::sync::atomic::Ordering;
         match run(self.current()) {
             Ok(reply) => Ok(reply),
             Err(err) => {
-                // Only a local failure moves to the cloud. A cloud failure is reported as it is.
+                if self.cloud.is_none() {
+                    return Err(err);
+                }
+                // A rate limit on one free model is not a reason to stay on it: try the other
+                // one, which has its own limit. Each model is tried once per call, and the
+                // one that answered stays current.
+                let limited = is_rate_limit(&err.to_string());
+                if limited {
+                    let first = self.on_cloud.load(Ordering::SeqCst);
+                    self.on_cloud.store(!first, Ordering::SeqCst);
+                    return match run(self.current()) {
+                        Ok(reply) => Ok(reply),
+                        Err(second) => {
+                            if !is_rate_limit(&second.to_string()) {
+                                // The other model failed for a different reason, such as a bad
+                                // key: say so, rather than hiding it behind a rate limit.
+                                return Err(second);
+                            }
+                            // Both are limited. Go back to the first model, and report the
+                            // limit that clears sooner: a per-minute limit is worth waiting
+                            // for, a daily one is not.
+                            self.on_cloud.store(first, Ordering::SeqCst);
+                            let daily = |e: &CoreError| is_daily_limit(&e.to_string());
+                            Err(if daily(&err) && !daily(&second) {
+                                second
+                            } else {
+                                err
+                            })
+                        }
+                    };
+                }
                 if self.escalate() {
                     run(self.current())
                 } else {
@@ -514,23 +573,26 @@ pub fn client_from_settings(
         .to_ascii_lowercase();
     // The models run on the provider's computers, so this computer's size does not matter.
     // TRIPLE_M_POWER picks how strong: high (largest), balanced (default) or low (lightest).
-    let by_power = match get("TRIPLE_M_POWER")
-        .map(|v| v.trim().to_ascii_lowercase())
-        .as_deref()
-    {
-        Some("high" | "strong") => BACKUP_GROQ_MODEL,
-        Some("low" | "light") => LIGHT_GROQ_MODEL,
-        Some("balanced" | "normal") | None => DEFAULT_GROQ_MODEL,
-        Some(other) => {
-            return Err(CoreError::Setting(format!(
-                "TRIPLE_M_POWER '{other}' is not known: use high, balanced or low"
-            )))
-        }
+    // It only matters for Groq, so a wrong value is only an error when Groq is used.
+    let groq_model = || -> Result<String, CoreError> {
+        let by_power = match get("TRIPLE_M_POWER")
+            .map(|v| v.trim().to_ascii_lowercase())
+            .as_deref()
+        {
+            Some("high" | "strong") => BACKUP_GROQ_MODEL,
+            Some("low" | "light") => LIGHT_GROQ_MODEL,
+            Some("balanced" | "normal") | None => DEFAULT_GROQ_MODEL,
+            Some(other) => {
+                return Err(CoreError::Setting(format!(
+                    "TRIPLE_M_POWER '{other}' is not known: use high, balanced or low"
+                )))
+            }
+        };
+        Ok(get("GROQ_MODEL").unwrap_or_else(|| by_power.to_string()))
     };
-    let groq_model = get("GROQ_MODEL").unwrap_or_else(|| by_power.to_string());
     match provider.as_str() {
         "auto" => {
-            let primary: Box<dyn ModelClient> = match make_groq(&get, &groq_model) {
+            let primary: Box<dyn ModelClient> = match groq_model().and_then(|m| make_groq(&get, &m)) {
                 Ok(groq) => Box::new(groq),
                 // No Groq key: Gemini alone, if it is set up.
                 Err(groq_err) => return make_gemini(&get).map(|g| Box::new(g) as _).map_err(|_| groq_err),
@@ -539,7 +601,7 @@ pub fn client_from_settings(
                 Ok(gemini) => Some(Box::new(gemini)),
                 Err(_) => {
                     // A different strong model, which has its own daily limit.
-                    let other = if groq_model == BACKUP_GROQ_MODEL {
+                    let other = if groq_model().ok().as_deref() == Some(BACKUP_GROQ_MODEL) {
                         DEFAULT_GROQ_MODEL
                     } else {
                         BACKUP_GROQ_MODEL
@@ -551,7 +613,7 @@ pub fn client_from_settings(
             };
             Ok(Box::new(FallbackClient::new(primary, backup)))
         }
-        "groq" => Ok(Box::new(make_groq(&get, &groq_model)?)),
+        "groq" => Ok(Box::new(make_groq(&get, &groq_model()?)?)),
         "gemini" => Ok(Box::new(make_gemini(&get)?)),
         "ollama" => Err(CoreError::Setting(
             "Ollama is not supported. Use TRIPLE_M_PROVIDER=groq, gemini or auto (all free).".to_string(),
@@ -779,5 +841,113 @@ mod tests {
             .err()
             .unwrap();
         assert!(err.to_string().contains("high, balanced or low"), "{err}");
+    }
+
+    struct Fixed(&'static str, Result<&'static str, &'static str>);
+
+    impl ModelClient for Fixed {
+        fn provider(&self) -> &str {
+            self.0
+        }
+        fn complete(&self, _: &ChatRequest) -> Result<String, CoreError> {
+            self.1.map(str::to_string).map_err(|m| CoreError::Model {
+                provider: self.0.to_string(),
+                message: m.to_string(),
+            })
+        }
+    }
+
+    fn ask() -> ChatRequest {
+        ChatRequest {
+            system: "s".into(),
+            user: "u".into(),
+        }
+    }
+
+    #[test]
+    fn a_rate_limited_model_hands_over_to_the_other_free_model() {
+        let both = FallbackClient::new(
+            Box::new(Fixed("a", Err("Groq's free tier limit was reached."))),
+            Some(Box::new(Fixed("b", Ok("fine")))),
+        );
+        assert_eq!(both.complete(&ask()).unwrap(), "fine");
+        assert_eq!(both.provider(), "b");
+        let neither = FallbackClient::new(
+            Box::new(Fixed("a", Err("Groq's free tier limit was reached."))),
+            Some(Box::new(Fixed(
+                "b",
+                Err("Groq's free tier limit was reached."),
+            ))),
+        );
+        assert!(neither.complete(&ask()).is_err());
+    }
+
+    const MINUTE: &str = "Groq's free tier limit was reached. (HTTP 429)";
+    const DAILY: &str = "Groq's free tier limit was reached. (daily limit) (HTTP 429)";
+
+    #[test]
+    fn a_failure_on_the_second_model_is_not_hidden_by_a_rate_limit() {
+        let c = FallbackClient::new(
+            Box::new(Fixed("a", Err(MINUTE))),
+            Some(Box::new(Fixed("b", Err("Groq did not accept the key.")))),
+        );
+        let err = c.complete(&ask()).unwrap_err().to_string();
+        assert!(err.contains("did not accept the key"), "{err}");
+    }
+
+    #[test]
+    fn both_limited_reports_the_one_that_clears_sooner_and_stays_on_the_first() {
+        let c = FallbackClient::new(
+            Box::new(Fixed("a", Err(DAILY))),
+            Some(Box::new(Fixed("b", Err(MINUTE)))),
+        );
+        let err = c.complete(&ask()).unwrap_err().to_string();
+        assert!(!is_daily_limit(&err), "{err}");
+        assert_eq!(c.provider(), "a");
+        let both_daily = FallbackClient::new(
+            Box::new(Fixed("a", Err(DAILY))),
+            Some(Box::new(Fixed("b", Err(DAILY)))),
+        );
+        assert!(is_daily_limit(
+            &both_daily.complete(&ask()).unwrap_err().to_string()
+        ));
+        assert_eq!(both_daily.provider(), "a");
+    }
+
+    #[test]
+    fn the_model_that_answered_stays_current() {
+        let c = FallbackClient::new(
+            Box::new(Fixed("a", Err(MINUTE))),
+            Some(Box::new(Fixed("b", Ok("fine")))),
+        );
+        assert_eq!(c.complete(&ask()).unwrap(), "fine");
+        assert_eq!(c.complete(&ask()).unwrap(), "fine");
+        assert_eq!(c.provider(), "b");
+    }
+
+    #[test]
+    fn a_daily_limit_is_tagged_even_when_the_wording_is_far_into_a_long_reply() {
+        let long = format!("{} tokens per day (TPD): Limit 200000", "x".repeat(500));
+        let msg = groq_error_message(429, &long);
+        assert!(is_rate_limit(&msg) && is_daily_limit(&msg), "{msg}");
+        assert!(!is_daily_limit(&groq_error_message(
+            429,
+            "tokens per minute (TPM)"
+        )));
+        assert!(is_daily_limit(&gemini_error_message(
+            429,
+            "Quota exceeded: requests per day"
+        )));
+    }
+
+    #[test]
+    fn a_wrong_power_level_does_not_break_gemini() {
+        let c = client_from_settings(env(&[
+            ("TRIPLE_M_PROVIDER", "gemini"),
+            ("GEMINI_API_KEY", "k"),
+            ("GEMINI_MODEL", "m"),
+            ("TRIPLE_M_POWER", "huge"),
+        ]));
+        assert!(c.is_ok());
     }
 }
