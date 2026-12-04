@@ -654,9 +654,16 @@ fn run_agent_command(
                     println!("  why: {reason}");
                 }
             }
-            AgentEvent::Observed { bytes, failed, .. } => {
+            AgentEvent::Observed {
+                bytes,
+                failed,
+                reason,
+                ..
+            } => {
                 if *failed {
-                    println!("  result: the tool refused or failed ({bytes} bytes sent back)");
+                    println!(
+                        "  result: the tool refused or failed: {reason} ({bytes} bytes sent back)"
+                    );
                 } else {
                     println!("  result: {bytes} bytes");
                 }

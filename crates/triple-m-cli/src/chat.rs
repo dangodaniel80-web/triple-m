@@ -301,7 +301,59 @@ fn ask_key() -> char {
     answer
 }
 
+/// A one-line timer that counts the seconds while the model is thinking. It is only drawn on a
+/// real terminal; elsewhere a single line is printed.
+struct Ticker {
+    done: Arc<AtomicBool>,
+    handle: std::thread::JoinHandle<()>,
+}
+
+static TICKER: std::sync::Mutex<Option<Ticker>> = std::sync::Mutex::new(None);
+
+fn stop_ticker() {
+    let taken = TICKER.lock().ok().and_then(|mut t| t.take());
+    if let Some(t) = taken {
+        t.done.store(true, Ordering::Relaxed);
+        let _ = t.handle.join();
+        // Wipe the timer line so the next line starts clean.
+        print!("\r\x1b[2K");
+        let _ = io::stdout().flush();
+    }
+}
+
+fn start_ticker() {
+    stop_ticker();
+    if !io::stdout().is_terminal() {
+        println!("  {}", "◌ thinking...".dark_grey());
+        return;
+    }
+    let done = Arc::new(AtomicBool::new(false));
+    let flag = done.clone();
+    let handle = std::thread::spawn(move || {
+        let started = std::time::Instant::now();
+        while !flag.load(Ordering::Relaxed) {
+            let secs = started.elapsed().as_secs();
+            let slow = if secs >= 30 {
+                "  (free models can be slow; Ctrl+C stops it)"
+            } else {
+                ""
+            };
+            print!("\r  {}", format!("◌ thinking... {secs}s{slow}").dark_grey());
+            let _ = io::stdout().flush();
+            std::thread::sleep(std::time::Duration::from_millis(250));
+        }
+    });
+    if let Ok(mut t) = TICKER.lock() {
+        *t = Some(Ticker { done, handle });
+    }
+}
+
 fn show_event(event: &AgentEvent) {
+    if matches!(event, AgentEvent::Thinking { .. }) {
+        start_ticker();
+        return;
+    }
+    stop_ticker();
     match event {
         AgentEvent::Decided {
             number,
@@ -328,14 +380,19 @@ fn show_event(event: &AgentEvent) {
                 );
             }
         }
-        AgentEvent::Observed { bytes, failed, .. } => {
+        AgentEvent::Observed {
+            bytes,
+            failed,
+            reason,
+            ..
+        } => {
             if *failed {
-                println!(
-                    "  {} {} {}",
-                    "└".dark_grey(),
-                    "✗".red().bold(),
-                    "refused or failed".red()
-                );
+                let why = if reason.is_empty() {
+                    "refused or failed"
+                } else {
+                    reason.as_str()
+                };
+                println!("  {} {} {}", "└".dark_grey(), "✗".red().bold(), why.red());
             } else {
                 println!(
                     "  {} {} {}",
@@ -370,9 +427,7 @@ fn show_event(event: &AgentEvent) {
                 id.clone().bold()
             );
         }
-        AgentEvent::Thinking { .. } => {
-            println!("  {}", "◌ thinking...".dark_grey());
-        }
+        AgentEvent::Thinking { .. } => {}
         AgentEvent::Finalising => {
             println!(
                 "  {}",
@@ -460,6 +515,7 @@ fn run_goal(
             Some(&mut approve)
         },
     );
+    stop_ticker();
     ctl.running.store(false, Ordering::Relaxed);
     if went_auto.get() {
         *mode = Mode::Auto;
