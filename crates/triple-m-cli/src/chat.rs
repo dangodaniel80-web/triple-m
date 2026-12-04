@@ -7,7 +7,8 @@
 use std::cell::Cell;
 use std::io::{self, IsTerminal, Write};
 use std::path::{Path, PathBuf};
-use std::sync::atomic::{AtomicUsize, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
+use std::sync::Arc;
 
 use anyhow::{bail, Result};
 use crossterm::event::{self, Event, KeyCode, KeyEventKind, KeyModifiers};
@@ -84,6 +85,36 @@ impl Mode {
         }
     }
 }
+
+/// Lets Ctrl+C stop the agent after its current step, instead of killing the program.
+struct Control {
+    stop: Arc<AtomicBool>,
+    running: Arc<AtomicBool>,
+}
+
+impl Control {
+    fn install() -> Self {
+        let ctl = Control {
+            stop: Arc::new(AtomicBool::new(false)),
+            running: Arc::new(AtomicBool::new(false)),
+        };
+        let (stop, running) = (ctl.stop.clone(), ctl.running.clone());
+        let _ = ctrlc::set_handler(move || {
+            if running.load(Ordering::Relaxed) {
+                stop.store(true, Ordering::Relaxed);
+                println!(
+                    "\n  stopping after the current step... (use /fallback to undo its changes)"
+                );
+            } else {
+                std::process::exit(130);
+            }
+        });
+        ctl
+    }
+}
+
+const CHARGE_GOAL: &str = "Go through the project like a careful engineer. Run its tests and checks, find every real problem (failing tests, bugs, broken code, missing packages), fix each one with the smallest change, then run the tests again to prove the fixes work. Report what you found, what you changed, what you proved, and anything you could not verify.";
+const LOOK_GOAL: &str = "Go through the project like a careful reviewer, changing nothing. Run its tests and checks, find every real problem (failing tests, bugs, broken code, missing packages), and report each one with where it is and how you would fix it.";
 
 fn rule() {
     println!("  {}", "─".repeat(58).dark_grey());
@@ -212,6 +243,26 @@ fn help() {
     );
     println!("  {} put it back", "/restore ID yes".bold());
     println!(
+        "  {}     send the agent through the whole project: find, fix, prove",
+        "/charge".bold()
+    );
+    println!(
+        "  {}       the same, but only look and report",
+        "/look".bold()
+    );
+    println!(
+        "  {}   undo what the agent changed (asks first)",
+        "/fallback".bold()
+    );
+    println!(
+        "  {}     mode, model and what can be undone",
+        "/status".bold()
+    );
+    println!(
+        "  {}       Ctrl+C stops the agent after its current step",
+        "/stop".bold()
+    );
+    println!(
         "  {}  change the colour: coral, cyan, blue, violet, green, amber",
         "/color NAME".bold()
     );
@@ -336,7 +387,8 @@ fn run_goal(
     steps: usize,
     client: &dyn triple_m_core::ModelClient,
     history: &mut Vec<(String, String)>,
-) {
+    ctl: &Control,
+) -> Option<String> {
     println!();
     let went_auto = Cell::new(false);
     let current = *mode;
@@ -388,8 +440,11 @@ fn run_goal(
         max_steps: steps,
         friendly: true,
         conversation,
+        cancel: Some(ctl.stop.clone()),
         ..AgentConfig::default()
     };
+    ctl.stop.store(false, Ordering::Relaxed);
+    ctl.running.store(true, Ordering::Relaxed);
     let outcome = run_agent_with(
         root,
         goal,
@@ -402,6 +457,7 @@ fn run_goal(
             Some(&mut approve)
         },
     );
+    ctl.running.store(false, Ordering::Relaxed);
     if went_auto.get() {
         *mode = Mode::Auto;
     }
@@ -414,7 +470,7 @@ fn run_goal(
             println!("  {} {line}", "▌".with(accent()).bold());
         }
         println!();
-        return;
+        return outcome.snapshot;
     }
 
     println!();
@@ -450,6 +506,7 @@ fn run_goal(
     }
     rule();
     println!();
+    outcome.snapshot
 }
 
 /// Keeps the last few exchanges, each cut short, so the next message has context.
@@ -501,6 +558,8 @@ pub fn run(root: PathBuf) -> Result<()> {
     };
     let mut steps = 12usize;
     let mut history: Vec<(String, String)> = Vec::new();
+    let ctl = Control::install();
+    let mut last_snapshot: Option<String> = None;
     banner(&root, mode, steps);
     if provider == "groq" || provider == "gemini" {
         println!(
@@ -539,9 +598,75 @@ pub fn run(root: PathBuf) -> Result<()> {
         if line.is_empty() {
             continue;
         }
+        // A command such as /charge turns into a goal for the agent, and may force read-only.
+        let mut job: Option<(String, bool)> = None;
         if let Some(command) = line.strip_prefix('/') {
             let mut parts = command.split_whitespace();
             match parts.next().unwrap_or("") {
+                "charge" | "go" => {
+                    if mode == Mode::Read {
+                        println!(
+                            "  {}",
+                            "read-only: it will report, not fix. /ask or /auto lets it fix."
+                                .dark_grey()
+                        );
+                    }
+                    let scope = parts.collect::<Vec<_>>().join(" ");
+                    let goal = if scope.is_empty() {
+                        CHARGE_GOAL.to_string()
+                    } else {
+                        format!("{CHARGE_GOAL} Only look at: {scope}.")
+                    };
+                    job = Some((goal, false));
+                }
+                "look" | "scan" => {
+                    let scope = parts.collect::<Vec<_>>().join(" ");
+                    let goal = if scope.is_empty() {
+                        LOOK_GOAL.to_string()
+                    } else {
+                        format!("{LOOK_GOAL} Only look at: {scope}.")
+                    };
+                    job = Some((goal, true));
+                }
+                "fallback" | "back" | "undo" => match last_snapshot.clone() {
+                    None => println!(
+                        "  Nothing to undo from this session yet. /snapshots lists older ones."
+                    ),
+                    Some(id) => {
+                        if let Err(e) = crate::restore(&root, &id, false) {
+                            println!("  {e}");
+                        } else {
+                            print!(
+                                "  Put these files back? {} yes   {} no  ",
+                                "[y]".green().bold(),
+                                "[n]".red().bold()
+                            );
+                            let _ = io::stdout().flush();
+                            if ask_key() == 'y' {
+                                println!("{}", "yes".green());
+                                match crate::restore(&root, &id, true) {
+                                    Ok(()) => last_snapshot = None,
+                                    Err(e) => println!("  {e}"),
+                                }
+                            } else {
+                                println!("{}", "no, nothing changed".dark_grey());
+                            }
+                        }
+                    }
+                },
+                "status" => {
+                    println!("  mode      {}", mode.label());
+                    println!("  model     {} ({})", client.provider(), client.model_name());
+                    println!("  steps     up to {steps} per goal");
+                    println!("  project   {}", root.display());
+                    match &last_snapshot {
+                        Some(id) => println!("  undo with /fallback (snapshot {id})"),
+                        None => println!("  no changes made this session"),
+                    }
+                }
+                "stop" => println!(
+                    "  Nothing is running. While the agent works, press Ctrl+C to stop it after its current step."
+                ),
                 "quit" | "exit" | "q" => break,
                 "help" | "?" => help(),
                 "model" => {
@@ -599,21 +724,29 @@ pub fn run(root: PathBuf) -> Result<()> {
                 },
                 other => println!("  Unknown command /{other}. Type /help."),
             }
-            continue;
+            if job.is_none() {
+                continue;
+            }
         }
+        let (line, read_only) = job.unwrap_or((line, false));
         let limit = if mode == Mode::Read {
             steps.min(MAX_AGENT_STEPS)
         } else {
             steps
         };
-        run_goal(
+        let mut look_mode = Mode::Read;
+        let snapshot = run_goal(
             &root,
             &line,
-            &mut mode,
+            if read_only { &mut look_mode } else { &mut mode },
             limit,
             client.as_ref(),
             &mut history,
+            &ctl,
         );
+        if snapshot.is_some() {
+            last_snapshot = snapshot;
+        }
     }
     println!("  Goodbye.");
     Ok(())
