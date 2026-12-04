@@ -207,6 +207,10 @@ impl ModelClient for GeminiClient {
         "gemini"
     }
 
+    fn model_name(&self) -> &str {
+        &self.model
+    }
+
     fn complete(&self, request: &ChatRequest) -> Result<String, CoreError> {
         let body = openai_body(&self.model, request);
         let auth = format!("Bearer {}", self.api_key);
@@ -887,6 +891,18 @@ mod tests {
             ))),
         );
         assert!(neither.complete(&ask()).is_err());
+    }
+
+    #[test]
+    fn a_gemini_client_reports_its_model_name() {
+        let c = client_from_settings(env(&[
+            ("TRIPLE_M_PROVIDER", "gemini"),
+            ("GEMINI_API_KEY", "k"),
+            ("GEMINI_MODEL", "some-model"),
+        ]))
+        .unwrap();
+        assert_eq!(c.provider(), "gemini");
+        assert_eq!(c.model_name(), "some-model");
     }
 
     #[test]
