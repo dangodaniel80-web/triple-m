@@ -19,18 +19,49 @@ use triple_m_core::agent::{
 };
 use triple_m_core::client_from_settings;
 
-/// The colour themes. The accent colour is used for the frame, the steps and the prompt.
-const THEMES: &[(&str, Color)] = &[
-    ("cyan", Color::Cyan),
-    ("blue", Color::Blue),
-    ("violet", Color::Magenta),
-    ("green", Color::Green),
-    ("amber", Color::Yellow),
+/// The colour themes, as red/green/blue. The first (coral) is the logo colour and the default.
+const THEMES: &[(&str, (u8, u8, u8))] = &[
+    ("coral", (232, 72, 72)),
+    ("cyan", (64, 196, 220)),
+    ("blue", (84, 132, 236)),
+    ("violet", (160, 112, 236)),
+    ("green", (80, 200, 130)),
+    ("amber", (240, 184, 64)),
 ];
 static THEME: AtomicUsize = AtomicUsize::new(0);
 
-fn accent() -> Color {
+fn truecolor() -> bool {
+    let has = |k: &str, v: &[&str]| {
+        std::env::var(k).is_ok_and(|x| v.iter().any(|v| x.to_lowercase().contains(v)))
+    };
+    has("COLORTERM", &["truecolor", "24bit"])
+        || std::env::var_os("WT_SESSION").is_some()
+        || has("TERM_PROGRAM", &["vscode", "iterm", "wezterm", "hyper"])
+}
+
+/// A colour from red/green/blue: exact on terminals that support it, else the nearest of 256.
+fn rgb(r: u8, g: u8, b: u8) -> Color {
+    if truecolor() {
+        Color::Rgb { r, g, b }
+    } else {
+        let q = |v: u8| (v as u16 * 5 + 127) / 255;
+        Color::AnsiValue((16 + 36 * q(r) + 6 * q(g) + q(b)) as u8)
+    }
+}
+
+fn theme_rgb() -> (u8, u8, u8) {
     THEMES[THEME.load(Ordering::Relaxed) % THEMES.len()].1
+}
+
+fn accent() -> Color {
+    let (r, g, b) = theme_rgb();
+    rgb(r, g, b)
+}
+
+/// Mixes a colour towards white. `t` is 0 (unchanged) to 100 (white).
+fn tint((r, g, b): (u8, u8, u8), t: u16) -> (u8, u8, u8) {
+    let m = |v: u8| (v as u16 + (255 - v as u16) * t / 100) as u8;
+    (m(r), m(g), m(b))
 }
 
 /// How much the agent may do.
@@ -55,43 +86,99 @@ impl Mode {
 }
 
 fn rule() {
-    println!("{}", "─".repeat(60).dark_grey());
+    println!("  {}", "─".repeat(58).dark_grey());
 }
 
-/// The logo: three linked M's, from bold to faint, in the accent colour.
-fn logo_rows() -> [String; 3] {
-    let rows = [
-        ("╔╦╗", "╔╦╗", "╔╦╗"),
-        ("║║║", "║║║", "║║║"),
-        ("╩ ╩", "╩ ╩", "╩ ╩"),
-    ];
-    let paint = |(a, b, c): (&str, &str, &str)| {
-        format!(
-            "{}{}{}",
-            a.with(accent()).bold(),
-            b.with(accent()),
-            c.with(accent()).dim()
-        )
+/// The heavy "M" of the logo, one character per pixel.
+const M_PIXELS: [&str; 8] = [
+    "XXX...XXX",
+    "XXXX.XXXX",
+    "XXXXXXXXX",
+    "XX.XXX.XX",
+    "XX..X..XX",
+    "XX.....XX",
+    "XX.....XX",
+    "XX.....XX",
+];
+
+/// The colour of one logo pixel: the bold M in front, two fainter copies behind it, each a
+/// step up and to the left. `None` is empty space.
+fn logo_pixel(x: usize, y: usize) -> Option<(u8, u8, u8)> {
+    let on = |dx: usize, dy: usize| {
+        x >= dx
+            && y >= dy
+            && M_PIXELS
+                .get(y - dy)
+                .and_then(|r| r.as_bytes().get(x - dx))
+                .is_some_and(|c| *c == b'X')
     };
-    [paint(rows[0]), paint(rows[1]), paint(rows[2])]
+    let base = theme_rgb();
+    // With no colour the fainter copies would only blur the shape, so draw the front M alone.
+    let plain = std::env::var_os("NO_COLOR").is_some_and(|v| !v.is_empty());
+    if on(2, 2) {
+        Some(base)
+    } else if plain {
+        None
+    } else if on(1, 1) {
+        Some(tint(base, 45))
+    } else if on(0, 0) {
+        Some(tint(base, 78))
+    } else {
+        None
+    }
+}
+
+/// The logo as terminal rows. Each character cell holds two pixels, one above the other.
+fn logo_rows() -> Vec<String> {
+    let (w, h) = (11, 10);
+    (0..h / 2)
+        .map(|row| {
+            (0..w)
+                .map(|x| {
+                    let top = logo_pixel(x, row * 2);
+                    let bottom = logo_pixel(x, row * 2 + 1);
+                    let c = |(r, g, b)| rgb(r, g, b);
+                    match (top, bottom) {
+                        (Some(t), Some(b)) => "▀".with(c(t)).on(c(b)).to_string(),
+                        (Some(t), None) => "▀".with(c(t)).to_string(),
+                        (None, Some(b)) => "▄".with(c(b)).to_string(),
+                        (None, None) => " ".to_string(),
+                    }
+                })
+                .collect()
+        })
+        .collect()
 }
 
 fn banner(root: &Path, mode: Mode, steps: usize) {
     let logo = logo_rows();
+    let side = [
+        String::new(),
+        "triple-m".with(accent()).bold().to_string(),
+        "your autonomous AI agent".dark_grey().to_string(),
+        format!("v{}  ·  free models only", env!("CARGO_PKG_VERSION"))
+            .dark_grey()
+            .to_string(),
+        String::new(),
+    ];
     println!();
-    println!("  {}   {}", logo[0], "triple-m".bold());
-    println!("  {}   {}", logo[1], "your autonomous AI agent".dark_grey());
-    println!(
-        "  {}   {}",
-        logo[2],
-        format!("v{}", env!("CARGO_PKG_VERSION")).dark_grey()
-    );
+    for (art, text) in logo.iter().zip(side.iter()) {
+        println!("  {art}   {text}");
+    }
     println!();
-    println!("  project  {}", root.display());
-    println!("  mode     {}", mode.label());
-    println!("  steps    up to {steps} per goal");
-    println!(
-        "  privacy  your messages go to a free cloud model, credentials removed first (/model)"
+    let line = |label: &str, value: String| {
+        println!(
+            "  {} {}  {value}",
+            "›".with(accent()),
+            format!("{label:<8}").dark_grey()
+        );
+    };
+    line("project", root.display().to_string());
+    line("mode", mode.label());
+    line("steps", format!("up to {steps} per goal"));
+    line(
+        "privacy",
+        "free cloud model, credentials removed first (/model)".to_string(),
     );
     println!();
     println!(
@@ -125,7 +212,7 @@ fn help() {
     );
     println!("  {} put it back", "/restore ID yes".bold());
     println!(
-        "  {}  change the colour: cyan, blue, violet, green, amber",
+        "  {}  change the colour: coral, cyan, blue, violet, green, amber",
         "/color NAME".bold()
     );
     println!(
@@ -178,20 +265,30 @@ fn show_event(event: &AgentEvent) {
             };
             println!(
                 "  {} {}{}",
-                format!("▸ step {number}").with(accent()).bold(),
+                format!("◆ step {number}").with(accent()).bold(),
                 tool.clone().bold(),
                 target
             );
             if !reason.is_empty() {
-                println!("    {}", reason.clone().dark_grey().italic());
+                println!(
+                    "  {} {}",
+                    "│".dark_grey(),
+                    reason.clone().dark_grey().italic()
+                );
             }
         }
         AgentEvent::Observed { bytes, failed, .. } => {
             if *failed {
-                println!("    {} {}", "✗".red().bold(), "refused or failed".red());
+                println!(
+                    "  {} {} {}",
+                    "└".dark_grey(),
+                    "✗".red().bold(),
+                    "refused or failed".red()
+                );
             } else {
                 println!(
-                    "    {} {}",
+                    "  {} {} {}",
+                    "└".dark_grey(),
                     "✓".green().bold(),
                     format!("{bytes} bytes").dark_grey()
                 );
@@ -430,8 +527,9 @@ pub fn run(root: PathBuf) -> Result<()> {
 
     loop {
         let prompt = format!(
-            "{} {} ",
-            format!("triple-m [{}]", short(mode)).bold(),
+            "{} {} {} ",
+            "triple-m".with(accent()).bold(),
+            format!("· {}", short(mode)).dark_grey(),
             "›".with(accent()).bold()
         );
         let Some(line) = read_line(&prompt) else {
@@ -524,7 +622,7 @@ pub fn run(root: PathBuf) -> Result<()> {
 fn theme_names() -> String {
     THEMES
         .iter()
-        .map(|(n, c)| n.with(*c).bold().to_string())
+        .map(|(n, c)| n.with(rgb(c.0, c.1, c.2)).bold().to_string())
         .collect::<Vec<_>>()
         .join(", ")
 }

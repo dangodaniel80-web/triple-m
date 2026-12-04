@@ -219,7 +219,7 @@ Run `triple-m` with no command (or `triple-m chat --root path/to/project`) to op
 - You can just talk to it. Greetings, questions and chat get a direct answer in a few words, and it remembers the last few messages. When you ask for a job, it does the work with its tools. It shows no model brand on screen; `/model` tells you which provider is answering and that your code goes there.
 - It starts in **autonomous** mode: it changes things without asking, and takes a snapshot first. `/ask` makes it show each change and wait for one key: `y` yes, `n` no, `a` yes to all from now on. `/read` makes it look only. `/auto` goes back to autonomous. Set `TRIPLE_M_MODE=ask` (or `read`) in `.env` to start in another mode.
 - `/steps N`, `/snapshots`, `/restore ID` (add `yes` to apply), `/help`, `/quit`.
-- `/color cyan|blue|violet|green|amber` changes the accent colour. Set `TRIPLE_M_COLOR` in `.env` to keep one. Set `NO_COLOR=1` for no colour.
+- `/color coral|cyan|blue|violet|green|amber` changes the accent colour. Set `TRIPLE_M_COLOR` in `.env` to keep one. Set `NO_COLOR=1` for no colour.
 - Each goal is a separate run: it does not remember the previous goal.
 - Without a keyboard (for example when piped), changes are refused unless the mode is autonomous.
 
