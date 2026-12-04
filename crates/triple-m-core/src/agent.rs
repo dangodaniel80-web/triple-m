@@ -110,6 +110,8 @@ pub enum AgentEvent {
         number: usize,
         bytes: usize,
         failed: bool,
+        /// Why it failed, in a short plain line. Empty when it did not fail.
+        reason: String,
     },
     Invalid {
         number: usize,
@@ -580,6 +582,21 @@ fn call_model(
 }
 
 /// What the tools found, used when the model cannot write a report.
+/// The first useful line of a failure message, cut short, for the screen.
+fn short_reason(text: &str) -> String {
+    let clean = crate::secrets::strip_controls(text);
+    let line = clean
+        .lines()
+        .map(str::trim)
+        .find(|l| !l.is_empty())
+        .unwrap_or("");
+    let mut out: String = line.chars().take(110).collect();
+    if line.chars().count() > 110 {
+        out.push('…');
+    }
+    out
+}
+
 fn stopped_report(steps: &[StepLog]) -> String {
     let mut text = String::from("You stopped the run. What was done before that:\n");
     if steps.is_empty() {
@@ -926,6 +943,11 @@ shows, then finish. If nothing can be run, finish and say plainly that it was no
                     number,
                     bytes: kept.len(),
                     failed,
+                    reason: if failed {
+                        short_reason(&kept)
+                    } else {
+                        String::new()
+                    },
                 });
                 steps.push(StepLog {
                     number,
@@ -971,6 +993,9 @@ object as described."
         user: build_user_with(&goal_text, &context, &steps, budget, FINAL_LINE),
     };
     calls += 1;
+    on_event(&AgentEvent::Thinking {
+        number: max_steps + 1,
+    });
     match call_model(client, &request, config, on_event) {
         Ok(reply) => {
             let text = match parse_action(&reply) {
@@ -1086,6 +1111,17 @@ mod tests {
         fn max_input_bytes(&self) -> usize {
             self.limit
         }
+    }
+
+    #[test]
+    fn a_failure_reason_is_one_short_clean_line() {
+        assert_eq!(
+            short_reason("\n  not a git repository\nmore"),
+            "not a git repository"
+        );
+        let long = "x".repeat(300);
+        assert!(short_reason(&long).chars().count() <= 111);
+        assert_eq!(short_reason(""), "");
     }
 
     #[test]
