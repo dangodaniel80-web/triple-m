@@ -903,7 +903,9 @@ mod tests {
         .unwrap();
         assert_eq!(c.provider(), "gemini");
         assert_eq!(c.model_name(), "some-model");
-=======
+    }
+
+    #[test]
     fn a_service_that_never_answers_ends_in_an_error_not_a_hang() {
         let listener = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
         let url = format!("http://{}/", listener.local_addr().unwrap());
