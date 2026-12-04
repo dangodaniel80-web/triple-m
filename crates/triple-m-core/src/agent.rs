@@ -15,6 +15,8 @@
 //! - every request stays within the provider's size limit, dropping the oldest results first.
 
 use std::path::{Component, Path, PathBuf};
+use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::Arc;
 use std::thread;
 use std::time::Duration;
 
@@ -160,6 +162,16 @@ pub struct AgentConfig {
     /// Earlier messages of the conversation, for context. Credentials are removed before it is
     /// sent, and it is cut to `CONTEXT_LIMIT_BYTES`.
     pub conversation: String,
+    /// Set this to true to stop the run before its next step. The run then reports what it did.
+    pub cancel: Option<Arc<AtomicBool>>,
+}
+
+impl AgentConfig {
+    fn cancelled(&self) -> bool {
+        self.cancel
+            .as_ref()
+            .is_some_and(|flag| flag.load(Ordering::Relaxed))
+    }
 }
 
 impl Default for AgentConfig {
@@ -171,6 +183,7 @@ impl Default for AgentConfig {
             snapshot_limit: snapshot::DEFAULT_LIMIT_BYTES,
             friendly: false,
             conversation: String::new(),
+            cancel: None,
         }
     }
 }
@@ -563,6 +576,20 @@ fn call_model(
 }
 
 /// What the tools found, used when the model cannot write a report.
+fn stopped_report(steps: &[StepLog]) -> String {
+    let mut text = String::from("You stopped the run. What was done before that:\n");
+    if steps.is_empty() {
+        text.push_str("(nothing yet)\n");
+    }
+    for step in steps {
+        text.push_str(&format!(
+            "\n[{}] {} {}\n",
+            step.number, step.tool, step.input
+        ));
+    }
+    text
+}
+
 fn fallback_report(steps: &[StepLog], reason: &str) -> String {
     let mut text =
         format!("The model could not write a report ({reason}). What the tools found:\n");
@@ -707,6 +734,19 @@ pub fn run_agent_with(
     let mut bad_streak = 0usize;
 
     for number in 1..=max_steps {
+        if config.cancelled() {
+            let note = "stopped by you before its next step";
+            return AgentOutcome {
+                report: stopped_report(&steps),
+                steps,
+                finished: false,
+                model_calls: calls,
+                credentials_removed: removed,
+                note: Some(note.to_string()),
+                snapshot: state.snapshot,
+                changes: state.changes,
+            };
+        }
         let request = ChatRequest {
             system: system_prompt(changes_allowed, config.friendly),
             user: build_user_with(&goal_text, &context, &steps, budget, NEXT_LINE),
@@ -1043,6 +1083,21 @@ mod tests {
         }
     }
 
+    #[test]
+    fn a_stop_flag_ends_the_run_before_the_next_step() {
+        let flag = Arc::new(AtomicBool::new(true));
+        let cfg = AgentConfig {
+            cancel: Some(flag),
+            ..fast()
+        };
+        let dir = tempfile::tempdir().unwrap();
+        let model = Script::new(&[]);
+        let out = run_agent_with(dir.path(), "look around", &model, &cfg, &mut |_| {}, None);
+        assert!(!out.finished);
+        assert_eq!(out.model_calls, 0);
+        assert!(out.report.contains("You stopped the run"));
+    }
+
     fn fast() -> AgentConfig {
         AgentConfig {
             max_steps: MAX_AGENT_STEPS,
@@ -1051,6 +1106,7 @@ mod tests {
             snapshot_limit: 10_000_000,
             friendly: false,
             conversation: String::new(),
+            cancel: None,
         }
     }
 
