@@ -70,6 +70,25 @@ pub const TOOLS: &[(&str, &str)] = &[
     ("dependency_check", "checks each package name in a dependency file against its public registry, for names that do not exist or are very new. Input: Cargo.toml, package.json or requirements.txt, as a path inside the project."),
 ];
 
+/// The tools that need a git project: they work from the uncommitted change.
+const GIT_TOOLS: &[&str] = &[
+    "changed_files",
+    "read_diff",
+    "review_change",
+    "explain_change",
+    "check_written_rules",
+];
+
+const NOT_GIT_MESSAGE: &str =
+    "This folder is not a git project, so there is no change to look at. \
+Use list_files to see what is here and read_file to read a file.";
+
+/// True when the folder, or a folder above it, holds a `.git` entry.
+fn is_git_project(root: &Path) -> bool {
+    let start = root.canonicalize().unwrap_or_else(|_| root.to_path_buf());
+    start.ancestors().any(|dir| dir.join(".git").exists())
+}
+
 /// What the model asked to do next.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum Action {
@@ -196,14 +215,14 @@ impl Default for AgentConfig {
 
 fn tool_names(changes: bool) -> String {
     let mut names: Vec<&str> = TOOLS.iter().map(|(name, _)| *name).collect();
+    names.extend(LOOK_TOOLS.iter().map(|(name, _)| *name));
     if changes {
-        names.extend(LOOK_TOOLS.iter().map(|(name, _)| *name));
         names.extend(CHANGE_TOOLS.iter().map(|(name, _)| *name));
     }
     names.join(", ")
 }
 
-fn system_prompt(changes: bool, friendly: bool) -> String {
+fn system_prompt(changes: bool, friendly: bool, git: bool) -> String {
     let mut text = String::new();
     if friendly {
         text.push_str(
@@ -223,10 +242,22 @@ step, until you can write your report.\n\nTools you may use:\n",
         );
     }
     for (name, what) in TOOLS {
+        if git || !GIT_TOOLS.contains(name) {
+            text.push_str(&format!("- {name}: {what}\n"));
+        }
+    }
+    // Looking at files changes nothing, so every run may list and read them.
+    for (name, what) in LOOK_TOOLS {
         text.push_str(&format!("- {name}: {what}\n"));
     }
+    if !git {
+        text.push_str(
+            "\nThis folder is not a git project, so there is no diff and no list of changed files. \
+Start with list_files to see what is here, then read_file.\n",
+        );
+    }
     if changes {
-        for (name, what) in LOOK_TOOLS.iter().chain(CHANGE_TOOLS.iter()) {
+        for (name, what) in CHANGE_TOOLS {
             text.push_str(&format!("- {name}: {what}\n"));
         }
         text.push_str(
@@ -653,17 +684,11 @@ struct ChangeState {
 }
 
 /// Runs one tool that looks at files or changes them. Only called when an approver was given.
-fn run_change_tool(
-    root: &Path,
-    (name, input, args): (&str, &str, &Value),
-    approve: Approver<'_>,
-    state: &mut ChangeState,
-    config: &AgentConfig,
-    on_event: &mut dyn FnMut(&AgentEvent),
-) -> Result<String, String> {
+/// Lists or reads files. This changes nothing, so it needs no approval.
+fn run_look_tool(root: &Path, name: &str, input: &str, args: &Value) -> Result<String, String> {
     match name {
         "list_files" => list_files(root, input),
-        "read_file" => {
+        _ => {
             let start = args
                 .get("start")
                 .and_then(|v| {
@@ -678,40 +703,48 @@ fn run_change_tool(
                 .unwrap_or(input);
             read_file(root, path, start)
         }
-        _ => {
-            let mutation = parse_mutation(name, args, input)?;
-            // A change that cannot run is refused without asking.
-            check_mutation(root, &mutation)?;
-            if !approve(&mutation) {
-                return Err(
-                    "The person you work for said no to this change. Do not repeat it. \
-Try another way, or finish and explain."
-                        .to_string(),
-                );
-            }
-            if state.snapshot.is_none() {
-                let id = snapshot::new_id();
-                snapshot::create(root, &id, config.snapshot_limit).map_err(|e| {
-                    format!("A snapshot could not be taken first ({e}), so nothing was changed.")
-                })?;
-                on_event(&AgentEvent::Snapshotted { id: id.clone() });
-                state.snapshot = Some(id);
-            }
-            let result = apply(root, &mutation)?;
-            state.changes += 1;
-            // A command that finished with exit code 0 is the proof. Editing or deleting files
-            // makes the work unproven. A command that failed or timed out proves nothing, so it
-            // leaves things as they were.
-            if matches!(mutation, Mutation::Run { .. }) {
-                if result.starts_with("The command finished with exit code 0") {
-                    state.unverified = false;
-                }
-            } else {
-                state.unverified = true;
-            }
-            Ok(result)
-        }
     }
+}
+
+fn run_change_tool(
+    root: &Path,
+    (name, input, args): (&str, &str, &Value),
+    approve: Approver<'_>,
+    state: &mut ChangeState,
+    config: &AgentConfig,
+    on_event: &mut dyn FnMut(&AgentEvent),
+) -> Result<String, String> {
+    let mutation = parse_mutation(name, args, input)?;
+    // A change that cannot run is refused without asking.
+    check_mutation(root, &mutation)?;
+    if !approve(&mutation) {
+        return Err(
+            "The person you work for said no to this change. Do not repeat it. \
+Try another way, or finish and explain."
+                .to_string(),
+        );
+    }
+    if state.snapshot.is_none() {
+        let id = snapshot::new_id();
+        snapshot::create(root, &id, config.snapshot_limit).map_err(|e| {
+            format!("A snapshot could not be taken first ({e}), so nothing was changed.")
+        })?;
+        on_event(&AgentEvent::Snapshotted { id: id.clone() });
+        state.snapshot = Some(id);
+    }
+    let result = apply(root, &mutation)?;
+    state.changes += 1;
+    // A command that finished with exit code 0 is the proof. Editing or deleting files
+    // makes the work unproven. A command that failed or timed out proves nothing, so it
+    // leaves things as they were.
+    if matches!(mutation, Mutation::Run { .. }) {
+        if result.starts_with("The command finished with exit code 0") {
+            state.unverified = false;
+        }
+    } else {
+        state.unverified = true;
+    }
+    Ok(result)
 }
 
 /// Runs the agent. With an `approver`, the model may also read files and make changes: every
@@ -754,6 +787,7 @@ pub fn run_agent_with(
     // stronger one is tried if there is one.
     let mut bad_streak = 0usize;
 
+    let git = is_git_project(root);
     for number in 1..=max_steps {
         if config.cancelled() {
             let note = "stopped by you before its next step";
@@ -769,7 +803,7 @@ pub fn run_agent_with(
             };
         }
         let request = ChatRequest {
-            system: system_prompt(changes_allowed, config.friendly),
+            system: system_prompt(changes_allowed, config.friendly, git),
             user: build_user_with(&goal_text, &context, &steps, budget, NEXT_LINE),
         };
         calls += 1;
@@ -905,13 +939,22 @@ shows, then finish. If nothing can be run, finish and say plainly that it was no
                     input: crate::secrets::strip_controls(&input),
                     reason: crate::secrets::strip_controls(&reason),
                 });
-                let specialist = run_specialist(root, &name, client);
+                let needs_git = GIT_TOOLS.contains(&name.as_str()) && !git;
+                let specialist = if needs_git {
+                    None
+                } else {
+                    run_specialist(root, &name, client)
+                };
                 if specialist.is_some() {
                     calls += 1;
                 }
-                let result = if let Some(done) = specialist {
+                let result = if needs_git {
+                    Err(NOT_GIT_MESSAGE.to_string())
+                } else if let Some(done) = specialist {
                     done
-                } else if is_look_tool(&name) || is_change_tool(&name) {
+                } else if is_look_tool(&name) {
+                    run_look_tool(root, &name, &input, &args)
+                } else if is_change_tool(&name) {
                     match approver.as_deref_mut() {
                         Some(approve) => run_change_tool(
                             root,
@@ -989,7 +1032,7 @@ object as described."
     // Out of steps: ask once for the report.
     on_event(&AgentEvent::Finalising);
     let request = ChatRequest {
-        system: system_prompt(changes_allowed, config.friendly),
+        system: system_prompt(changes_allowed, config.friendly, git),
         user: build_user_with(&goal_text, &context, &steps, budget, FINAL_LINE),
     };
     calls += 1;
@@ -1476,6 +1519,37 @@ mod tests {
     fn quiet_events(_: &AgentEvent) {}
 
     #[test]
+    fn a_read_only_run_can_list_and_read_files() {
+        let d = scratch();
+        let client = Script::new(&[
+            r#"{"action":"list_files","input":"","reason":"look"}"#,
+            r#"{"action":"read_file","path":"a.txt","reason":"read"}"#,
+            FINISH,
+        ]);
+        let outcome = run_agent(d.path(), "go", &client, &fast(), &mut quiet);
+        assert!(!outcome.steps[0].failed, "{}", outcome.steps[0].observation);
+        assert!(!outcome.steps[1].failed, "{}", outcome.steps[1].observation);
+        assert_eq!(outcome.changes, 0);
+    }
+
+    #[test]
+    fn a_folder_that_is_not_a_git_project_is_told_so_and_not_offered_the_git_tools() {
+        let d = tempfile::tempdir().unwrap();
+        std::fs::write(d.path().join("a.py"), "print(1)\n").unwrap();
+        let prompt = system_prompt(false, true, false);
+        assert!(!prompt.contains("changed_files"));
+        assert!(prompt.contains("not a git project"));
+        assert!(prompt.contains("list_files"));
+        let client = Script::new(&[
+            r#"{"action":"changed_files","input":"","reason":"look"}"#,
+            FINISH,
+        ]);
+        let outcome = run_agent(d.path(), "go", &client, &fast(), &mut quiet);
+        assert!(outcome.steps[0].failed);
+        assert!(outcome.steps[0].observation.contains("not a git project"));
+    }
+
+    #[test]
     fn a_read_only_run_refuses_change_tools() {
         let d = scratch();
         let client = Script::new(&[r#"{"action":"delete_path","path":"a.txt"}"#, FINISH]);
@@ -1700,9 +1774,9 @@ mod tests {
 
     #[test]
     fn change_tools_are_only_described_when_changes_are_allowed() {
-        assert!(!system_prompt(false, false).contains("write_file"));
-        assert!(system_prompt(true, false).contains("write_file"));
-        assert!(system_prompt(true, false).contains("run_command"));
+        assert!(!system_prompt(false, false, true).contains("write_file"));
+        assert!(system_prompt(true, false, true).contains("write_file"));
+        assert!(system_prompt(true, false, true).contains("run_command"));
     }
 
     #[test]
@@ -1761,8 +1835,8 @@ mod tests {
         let sent = client.sent.lock().unwrap()[0].clone();
         assert!(sent.contains("my name is Sam"));
         assert!(sent.contains("hey, how are you?"));
-        assert!(system_prompt(false, true).contains("friendly"));
-        assert!(!system_prompt(false, false).contains("friendly"));
+        assert!(system_prompt(false, true, true).contains("friendly"));
+        assert!(!system_prompt(false, false, true).contains("friendly"));
     }
 
     #[test]
