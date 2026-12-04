@@ -129,6 +129,10 @@ pub enum AgentEvent {
         id: String,
     },
     Finalising,
+    /// The model is being asked for the next step. This can take a while on a free tier.
+    Thinking {
+        number: usize,
+    },
 }
 
 /// How a run ended.
@@ -752,6 +756,7 @@ pub fn run_agent_with(
             user: build_user_with(&goal_text, &context, &steps, budget, NEXT_LINE),
         };
         calls += 1;
+        on_event(&AgentEvent::Thinking { number });
         let reply_result = call_model(client, &request, config, on_event);
         if client.provider() != provider_now {
             let to = client.provider().to_string();
